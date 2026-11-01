@@ -164,6 +164,16 @@ function hookEvents() {
     try { list = JSON.parse(e.data); } catch (err) { return; }
     if (!Array.isArray(list)) return;
     if ($('#dlTorrents')) { paintTorrentRows(list); paintCacheCard(list); }
+    // TorrServer поднялся, а библиотека ещё помнит ошибку — перечитать сразу,
+    // не дожидаясь очередного повтора.
+    if (state.libError && !libRetry.busy) {
+      libRetry.busy = true;
+      loadLibrary(false).then(() => {
+        if (state.libError) return;
+        applyStoredMeta();
+        if (state.view === 'library') paintLibrary(); else if (state.view === 'home') paintHome();
+      }).catch(() => {}).finally(() => { libRetry.busy = false; });
+    }
   });
   eventsSrc.addEventListener('state', () => {
     loadUserData().then(() => { if (state.view === 'library') paintLibrary(); else if (state.view === 'home') paintHome(); }).catch(() => {});

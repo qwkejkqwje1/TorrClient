@@ -101,6 +101,62 @@ function playVerdict(j) {
       : 'Кодеки подходят для воспроизведения в окне программы.',
   };
 }
+// Озвучки сериалов: тот же список студий, что у демона (dubs.go). Граница
+// слова — любой знак, не буква и не цифра: \b в JS не знает кириллицы.
+const DUB_STUDIOS = [
+  ['LostFilm', 'lost\\s*film|лостфильм'], ['HDrezka Studio', 'hd\\s*rezka(?:\\s*studio)?|rezka|резка'],
+  ['TVShows', 'tv\\s*shows|тв\\s*шоус'], ['NewStudio', 'new\\s*studio'], ['AlexFilm', 'alex\\s*film'],
+  ['Jaskier', 'jaskier|яскьер'], ['BaibaKo', 'baibako'], ['Кубик в Кубе', 'кубик\\s*в\\s*кубе|kubik\\s*v\\s*kube|kubik3'],
+  ['Кураж-Бамбей', 'кураж[\\s-]*бамбей|kurazh[\\s-]*bambey'], ['NovaMedia', 'nova\\s*media'], ['Amedia', 'amedia'],
+  ['Red Head Sound', 'red\\s*head\\s*sound'], ['Пифагор', 'пифагор|pifagor'], ['SDI Media', 'sdi\\s*media'],
+  ['Ozz', 'ozz(?:\\s*tv)?'], ['ColdFilm', 'cold\\s*film'], ['IdeaFilm', 'idea\\s*film'], ['GoLTFilm', 'golt\\s*film'],
+  ['Videofilm', 'videofilm|видеофильм'], ['Flarrow Films', 'flarrow\\s*films?'], ['Wink', 'wink'], ['Okko', 'okko'],
+  ['Кинопоиск', 'кинопоиск|kinopoisk'], ['Иви', 'ivi|иви'], ['AniLibria', 'ani\\s*libria|анилибрия'],
+  ['AniDUB', 'ani\\s*dub'], ['AniMedia', 'ani\\s*media'], ['SHIZA Project', 'shiza(?:\\s*project)?'],
+  ['Dream Cast', 'dream\\s*cast'], ['Studio Band', 'studio\\s*band'], ['Гоблин', 'гоблин|goblin|пучков'],
+  ['Дубляж', 'дубляж|дублированный|dub|д|дб'],
+].map(([name, alts]) => [name, new RegExp('(?:^|[^\\p{L}\\p{N}])(?:' + alts + ')(?:$|[^\\p{L}\\p{N}])', 'iu')]);
+function dubsOf(title) {
+  const t = String(title || '');
+  const out = [];
+  for (const [name, re] of DUB_STUDIOS) if (!out.includes(name) && re.test(t)) out.push(name);
+  return out;
+}
+// healthOf — выдержит ли раздача показ, по тому, что видно до запуска: сколько
+// раздающих и сколько на них приходится гигабайт. bad — скорее всего не
+// начнётся или будет стоять, weak — начнётся медленно, ok — порядок, '' —
+// судить не по чему (число сидов неизвестно, например в библиотеке).
+function healthOf(r) {
+  const out = { level: '', reasons: [] };
+  if (!r || r.seed == null || r.seed === '' || isNaN(Number(r.seed))) return out;
+  const t = String(r.title || r.name || '');
+  const seeds = Math.max(0, Number(r.seed));
+  const peers = Math.max(0, Number(r.peer) || 0);
+  const gb = (Number(r.size_bytes) || 0) / 1e9;
+  let level = 'ok';
+  const rank = { ok: 0, weak: 1, bad: 2 };
+  const note = (l, why) => { if (rank[l] > rank[level]) level = l; out.reasons.push(why); };
+  if (seeds === 0) note('bad', peers ? 'нет раздающих: ' + peers + ' качают, но целой копии ни у кого' : 'нет раздающих — показ не начнётся');
+  else if (seeds <= 2) note('weak', 'всего ' + seeds + (seeds === 1 ? ' раздающий' : ' раздающих') + ' — старт может занять минуты');
+  if (seeds > 0 && seeds <= 5 && gb >= 40) note('bad', 'огромная раздача (' + Math.round(gb) + ' ГБ) почти без раздающих — будет стоять');
+  else if (seeds > 2 && seeds <= 5 && gb >= 15) note('weak', Math.round(gb) + ' ГБ на ' + seeds + ' раздающих — возможна буферизация');
+  if (/(?:^|[^a-z])(cam-?rip|hdcam|telesync|hdts)(?:$|[^a-z])/i.test(t) && !/\b(web|bd|blu)/i.test(t)) note('weak', 'экранка — запись с экрана кинотеатра');
+  if (gb > 0 && gb < 0.15 && /\b(1080|2160|4k)/i.test(t)) note('bad', 'слишком мало для заявленного качества — похоже на подделку');
+  if (/\.(exe|scr|bat|msi|apk)(?:$|[^a-z])/i.test(t)) note('bad', 'в названии программа, а не видео — похоже на подделку');
+  out.level = level;
+  return out;
+}
+// liveHealth — состояние уже запущенной раздачи по цифрам TorrServer: age —
+// сколько идёт ожидание, stall — сколько нет новых данных (мс), sp — скорость.
+function liveHealth(f) {
+  if (!f) return { level: '', reason: '' };
+  const n = k => Math.max(0, Number(f[k]) || 0);
+  const age = n('age'), stall = n('stall'), seeds = n('seeds'), peers = n('peers'), all = n('all'), sp = n('sp');
+  if (!seeds && !peers && age >= 12000) return { level: 'bad', reason: all ? 'пиры известны (' + all + '), но ни один не отвечает' : 'ни одного пира: раздачу никто не раздаёт' };
+  if (stall >= 20000 && !sp) return { level: 'bad', reason: 'данные не идут уже ' + Math.round(stall / 1000) + ' с' };
+  if (age >= 10000 && sp > 0 && sp < 300 * 1024 && seeds <= 3) return { level: 'weak', reason: 'медленно: ' + Math.max(1, Math.round(sp / 1024)) + ' КБ/с от ' + seeds + (seeds === 1 ? ' раздающего' : ' раздающих') };
+  return { level: 'ok', reason: '' };
+}
 /* QUALITY-END */
 
 /* libQuality — оценка раздачи в библиотеке: качество по названию и размеру,

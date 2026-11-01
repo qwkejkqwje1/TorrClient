@@ -74,10 +74,15 @@ async function renderHome(root) {
   if (!(state.lib || []).length) jobs.push(loadLibrary(false).then(() => applyStoredMeta()).catch(() => {}));
   else jobs.push(loadPositions().catch(() => {}));
   jobs.push(loadSubs().catch(() => {}));
-  await Promise.all(jobs);
+  // Ряды TMDB и трекеров от библиотеки не зависят: они грузятся сразу, а не
+  // ждут TorrServer, который после запуска может подниматься десятки секунд.
+  loadHomeFeeds();
+  const all = Promise.all(jobs);
+  await Promise.race([all, sleep(6000)]);
   if (state.view !== 'home') return;
   paintHome();
-  loadHomeFeeds();
+  // Библиотека ответила позже — дорисовать, когда придёт.
+  all.then(() => { if (state.view === 'home') paintHome(); });
 }
 
 /* homeGo — подборки из шапки Главной открываются в Поиске, как и прежде. */
@@ -148,9 +153,16 @@ function feedQueries(def) {
   const kinds = def.kind === 'movie' ? ['movie'] : def.kind === 'tv' ? ['tv'] : ['movie', 'tv'];
   return kinds.map(k => [k, f[1], def.feed === 'genre' ? String(def.genre || '') : '', def.origin || 'any']);
 }
+/* Пустой или неудачный ответ не запоминается на полчаса. Прежде он
+   запоминался: сразу после запуска (сеть или демон ещё не готовы, TMDB не
+   ответил) ряд оставался пустым до перезагрузки окна — «Главная загрузилась
+   не до конца». Теперь такой ряд переспрашивается сам: через 4 с, 8 с, 16 с…
+   до двух минут, пока открыта Главная. */
+const FEED_RETRY_MAX = 120000;
+function feedFresh(st) { return !!(st.items && st.items.length && Date.now() - st.at < FEED_TTL); }
 async function loadFeed(def) {
-  const st = homeState.feeds[def.id] || (homeState.feeds[def.id] = { items: null, at: 0, err: '', busy: false });
-  if (st.busy || (st.items && Date.now() - st.at < FEED_TTL)) return;
+  const st = homeState.feeds[def.id] || (homeState.feeds[def.id] = { items: null, at: 0, err: '', busy: false, fails: 0, retry: 0 });
+  if (st.busy || feedFresh(st)) return;
   st.busy = true;
   try {
     if (def.source === 'tracker' || def.source === 'search') st.items = await loadTrackerFeed(def);
@@ -169,6 +181,15 @@ async function loadFeed(def) {
     st.at = Date.now();
   } catch (e) { st.err = e.message; st.items = st.items || []; }
   finally { st.busy = false; }
+  if (st.items && st.items.length) { st.fails = 0; return; }
+  // Пусто: ещё раз — позже и сам. Ключ TMDB не задан — ждать нечего.
+  if (st.retry || (st.err && metaErrText(st.err))) return;
+  const delay = Math.min(FEED_RETRY_MAX, 4000 * Math.pow(2, st.fails++));
+  st.retry = setTimeout(() => {
+    st.retry = 0;
+    if (state.view !== 'home' || document.hidden) return;
+    loadFeed(def).then(() => { if (state.view === 'home') paintFeed(def); });
+  }, delay);
 }
 // Раздачи с трекера: ТОП раздела (свежее, по сидам) или поиск по запросу.
 async function loadTrackerFeed(def) {
@@ -203,6 +224,15 @@ function loadHomeFeeds() {
     loadFeed(def).then(() => { if (state.view === 'home') paintFeed(def); });
   });
 }
+// Сеть вернулась или окно снова на экране — пустые ряды спрашиваются заново.
+function retryEmptyFeeds() {
+  if (state.view !== 'home') return;
+  Object.values(homeState.feeds).forEach(st => { if (!(st.items && st.items.length)) { st.fails = 0; if (st.retry) { clearTimeout(st.retry); st.retry = 0; } } });
+  loadHomeFeeds();
+  if (state.libError) loadLibrary(false).then(() => { applyStoredMeta(); paintHome(); }).catch(() => {});
+}
+window.addEventListener('online', retryEmptyFeeds);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) retryEmptyFeeds(); });
 function relMini(r, i, feed) {
   const c = r._c || cleanSearchTitle(r.title || r.name || '');
   const q = rateRelease(r);

@@ -205,11 +205,12 @@ func (c *Comp) apiProfiles(w http.ResponseWriter, r *http.Request) {
 			// отдельно: подписки читаются один раз при запуске, и без этого
 			// после смены папки список указывал бы на новую, где файла нет, —
 			// то есть выглядел бы пустым до следующего перезапуска.
-			moved := moveStateFiles(absToExe(before), nc.DataFolder, "viewed.json", "userdata.json", "subscriptions.json")
+			moved := moveStateFiles(absToExe(before), nc.DataFolder, "viewed.json", "userdata.json", "subscriptions.json", "dubs.json")
 			if len(moved) > 0 {
 				viewedMarks.load()
 				loadUserDataStore()
 				loadSubs()
+				loadDubs()
 				logMsg("  Постоянные данные перенесены: %s", strings.Join(moved, ", "))
 			}
 			jj(w, map[string]any{"ok": true, "moved": moved})
@@ -322,6 +323,16 @@ func (c *Comp) apiPlayer(w http.ResponseWriter, r *http.Request) {
 			cmdLine = strings.ReplaceAll(cmdLine, "{path}", `"`+p.Path+`"`)
 			cmdLine = strings.ReplaceAll(cmdLine, "{title}", argSafe(title))
 			args := splitCmdline(cmdLine)
+			// Выбранная озвучка сериала: если в файле несколько дорожек, плееру
+			// сразу включается нужная, а не первая попавшаяся.
+			// Интерфейс передаёт выбор сам; если не передал (запуск с телефона,
+			// из старой вкладки) — берётся запомненный выбор для этого сериала.
+			wantDub := r.Form.Get("dub")
+			if wantDub == "" && hash != "" {
+				wantDub = dubPref(cleanSubQuery(title))
+			}
+			dub, dubArgs := planDubLaunch(p.Key, hash, index, wantDub, probeStreams)
+			args = append(args, dubArgs...)
 			resume, watching, err := c.startPlayer(p, args, hash, index, resumeOf(hash, index))
 			if err != nil {
 				writeJSONError(w, http.StatusBadGateway, "плеер не запустился: "+err.Error())
@@ -334,6 +345,7 @@ func (c *Comp) apiPlayer(w http.ResponseWriter, r *http.Request) {
 				"url_mode": mode,
 				"resume":   resume,
 				"watching": watching,
+				"dub":      dub,
 			})
 			return
 		}

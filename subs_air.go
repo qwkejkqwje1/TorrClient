@@ -17,21 +17,27 @@ import (
 	"time"
 )
 
-// subsSearchAll ищет раздачи по rutor и по индексаторам разом. Одна выдача
-// пустая или с ошибкой — не беда, если ответила другая.
+// subsSearchAll ищет раздачи по rutor, Кинозалу и индексаторам разом. Одна
+// выдача пустая или с ошибкой — не беда, если ответила другая. Кинозал здесь
+// для тех, у кого rutor закрыт, а индексаторов нет: прежде подписки у них не
+// находили ничего.
 func (c *Comp) subsSearchAll(q string) ([]rutorItem, error) {
 	type res struct {
 		items []rutorItem
 		err   error
 	}
-	ch := make(chan res, 2)
+	ch := make(chan res, 3)
 	go func() {
 		items, err := c.rutorSearchAll(q)
 		ch <- res{items, err}
 	}()
-	n := 1
+	go func() {
+		items, err := subsKinozalSource(c, q)
+		ch <- res{items, err}
+	}()
+	n := 2
 	if len(curCfg().TorznabSources) > 0 {
-		n = 2
+		n++
 		go func() {
 			r, err := c.torznabSearchAll(q, "", 0)
 			ch <- res{r.Items, err}
@@ -62,6 +68,11 @@ func (c *Comp) subsSearchAll(q string) ([]rutorItem, error) {
 		return nil, lastErr
 	}
 	return out, nil
+}
+
+// subsKinozalSource — поиск подписки по Кинозалу (подменяется в тестах).
+var subsKinozalSource = func(c *Comp, q string) ([]rutorItem, error) {
+	return c.fetchKinozal(q, 0)
 }
 
 // tvAir — что известно о выходе серий по TMDB.

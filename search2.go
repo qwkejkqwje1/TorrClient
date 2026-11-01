@@ -227,6 +227,14 @@ func (c *Comp) apiPopular(w http.ResponseWriter, r *http.Request) {
 			err = ierr
 		}
 	}
+	// Ни rutor, ни индексаторов — «Популярное» за всё время с Кинозала:
+	// раздел по сидам без срока. Поиск по запросу здесь не нужен — его делает
+	// обычный поиск.
+	if err != nil && strings.TrimSpace(q.Get("query")) == "" {
+		if kz, kerr := popularKinozalSource(c, kinozalCatForRutor(cat), page); kerr == nil && len(kz) > 0 {
+			items, err, source = kz, nil, "kinozal"
+		}
+	}
 	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, err.Error())
 		return
@@ -242,6 +250,11 @@ func (c *Comp) apiPopular(w http.ResponseWriter, r *http.Request) {
 		"has_more": more,
 		"source":   source,
 	})
+}
+
+// popularKinozalSource — «Популярное» с Кинозала (подменяется в тестах).
+var popularKinozalSource = func(c *Comp, cat, page int) ([]rutorItem, error) {
+	return c.fetchKinozalBrowse(cat, kzAnyTime, page)
 }
 
 // torznabCatForRutor переводит категорию rutor в категории Torznab. Пусто —

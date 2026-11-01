@@ -3,7 +3,8 @@
    «Графит» — звёздное небо со звездопадом, «Денди» — пиксельные звёзды,
    «Матрица» — зелёный дождь символов, «Кибер-неон» — сетка до горизонта,
    «Японский сад» — лепестки сакуры, «Девятый вал» — небо мазками Ван Гога
-   над морем Айвазовского.
+   над морем Айвазовского, «Космос» — звёзды в три слоя, комета и планета
+   с кольцами и спутником (туманности — неподвижный слой CSS).
    Анимация запуска — отдельно: у темы есть своя, но в Настройках можно
    поставить любую или случайную. Она играет за окном ожидания, пока раздача
    ищет раздающих, и коротким разгоном при запуске плеера.
@@ -210,7 +211,99 @@ BG.sea = {
     drawSea(s, c, t, s.top, 9, 0.5);
   },
 };
-const THEME_BG = { dark: 'sky', oled: 'sky', retro: 'pixel', matrix: 'rain', neon: 'grid', sakura: 'petals', sea: 'sea' };
+/* Космос. Звёзды в три слоя плывут с разной скоростью (параллакс), яркие —
+   с лучами; изредка пролетает комета. Планета с кольцами рисуется один раз
+   во внеэкранный холст, в кадре — только её копия и спутник, который уходит
+   за планету и выходит из-за неё. */
+const STAR_TINT = ['226,232,255', '255,240,220', '200,215,255', '255,225,240'];
+function spacePlanet(R) {
+  // Холст в пикселях экрана: на HiDPI копия не размывается.
+  const S = Math.ceil(R * 5), dpr = Math.min(2, window.devicePixelRatio || 1), cv = document.createElement('canvas');
+  cv.width = cv.height = Math.ceil(S * dpr); cv.S = S;
+  const c = cv.getContext('2d'), cx = S / 2, cy = S / 2, tilt = -0.38;
+  c.scale(dpr, dpr);
+  const ring = (from, to) => {
+    for (let i = 0; i < 7; i++) {
+      c.strokeStyle = 'rgba(' + (i % 2 ? '214,196,150' : '236,220,180') + ',' + (0.16 + 0.07 * (i % 3)) + ')';
+      c.lineWidth = R * 0.07;
+      c.beginPath(); c.ellipse(cx, cy, R * (1.45 + i * 0.1), R * (1.45 + i * 0.1) * 0.28, tilt, from, to); c.stroke();
+    }
+  };
+  ring(Math.PI, Math.PI * 2); // задняя половина кольца — под планетой
+  const g = c.createRadialGradient(cx - R * 0.4, cy - R * 0.45, R * 0.1, cx, cy, R);
+  g.addColorStop(0, '#f6e2b8'); g.addColorStop(0.55, '#c99a63'); g.addColorStop(1, '#3a2614');
+  c.fillStyle = g; c.beginPath(); c.arc(cx, cy, R, 0, 6.283); c.fill();
+  c.save(); c.beginPath(); c.arc(cx, cy, R, 0, 6.283); c.clip();
+  c.translate(cx, cy); c.rotate(tilt);
+  for (let i = -4; i <= 4; i++) { c.fillStyle = 'rgba(' + (i % 2 ? '90,55,25' : '255,235,200') + ',.12)'; c.fillRect(-R, i * R * 0.22 - R * 0.06, R * 2, R * 0.12); }
+  c.restore();
+  // ночная сторона
+  const sh = c.createLinearGradient(cx - R, cy - R, cx + R, cy + R);
+  sh.addColorStop(0.45, 'rgba(5,6,15,0)'); sh.addColorStop(1, 'rgba(5,6,15,.75)');
+  c.fillStyle = sh; c.beginPath(); c.arc(cx, cy, R, 0, 6.283); c.fill();
+  ring(0, Math.PI); // передняя половина — поверх
+  return cv;
+}
+BG.space = {
+  fps: 30,
+  seed(s) {
+    const n = Math.round(Math.min(280, s.w * s.h / 6500));
+    s.stars = Array.from({ length: n }, () => ({ x: Math.random() * s.w, y: Math.random() * s.h, z: Math.random(), tw: Math.random() * 6.28, c: pick(STAR_TINT) }));
+    s.stars.slice(0, 6).forEach(p => { p.z = 1; p.big = true; });
+    s.R = Math.max(26, Math.min(s.w, s.h) * 0.075);
+    s.px = s.w * 0.9; s.py = s.h * 0.8;
+    s.planet = spacePlanet(s.R);
+    s.comet = null; s.next = rnd(4, 12);
+  },
+  draw(s, c, dt, t) {
+    c.clearRect(0, 0, s.w, s.h);
+    for (const p of s.stars) {
+      p.x -= dt * (0.8 + p.z * p.z * 9);
+      if (p.x < -4) { p.x = s.w + 4; p.y = Math.random() * s.h; }
+      p.tw += dt * (0.5 + p.z * 1.7);
+      const a = 0.14 + 0.62 * p.z * (0.62 + 0.38 * Math.sin(p.tw));
+      c.fillStyle = 'rgba(' + p.c + ',' + a.toFixed(3) + ')';
+      c.beginPath(); c.arc(p.x, p.y, 0.35 + p.z * 1.15, 0, 6.283); c.fill();
+      if (p.big) {
+        const L = 5 + 4 * (0.5 + 0.5 * Math.sin(p.tw * 0.7));
+        c.strokeStyle = 'rgba(' + p.c + ',' + (a * 0.55).toFixed(3) + ')'; c.lineWidth = 0.8;
+        c.beginPath(); c.moveTo(p.x - L, p.y); c.lineTo(p.x + L, p.y); c.moveTo(p.x, p.y - L); c.lineTo(p.x, p.y + L); c.stroke();
+      }
+    }
+    // Спутник: эллипс вокруг планеты; верхняя половина пути — за планетой.
+    const ma = t * 0.35, mx = s.px + Math.cos(ma) * s.R * 2.3, my = s.py + Math.sin(ma) * s.R * 0.62;
+    const moon = () => {
+      const g = c.createRadialGradient(mx - 2, my - 2, 0.5, mx, my, s.R * 0.16);
+      g.addColorStop(0, '#f2f4ff'); g.addColorStop(1, '#6c7299');
+      c.fillStyle = g; c.beginPath(); c.arc(mx, my, s.R * 0.16, 0, 6.283); c.fill();
+    };
+    const behind = Math.sin(ma) < 0;
+    if (behind) moon();
+    const S = s.planet.S; c.globalAlpha = 0.8; c.drawImage(s.planet, s.px - S / 2, s.py - S / 2, S, S); c.globalAlpha = 1;
+    if (!behind) moon();
+    // Комета: в среднем раз в 14 с, медленная, с длинным хвостом.
+    if (!s.comet && (s.next -= dt) <= 0) {
+      const ang = rnd(0.15, 0.55) * Math.PI, sp = rnd(120, 240);
+      s.comet = { x: rnd(-0.1, 0.6) * s.w, y: rnd(-40, s.h * 0.25), vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, life: 0, max: rnd(3.5, 6.5), len: rnd(0.6, 1.1) };
+      s.next = Math.min(40, Math.max(5, -Math.log(1 - Math.random()) * 14));
+    }
+    const k = s.comet;
+    if (k) {
+      k.life += dt; k.x += k.vx * dt; k.y += k.vy * dt;
+      const a = Math.min(1, k.life / 0.6) * Math.min(1, (k.max - k.life) / 0.8);
+      const tx = k.x - k.vx * k.len, ty = k.y - k.vy * k.len;
+      const g = c.createLinearGradient(k.x, k.y, tx, ty);
+      g.addColorStop(0, 'rgba(220,240,255,' + (0.85 * a).toFixed(3) + ')'); g.addColorStop(0.3, 'rgba(139,180,255,' + (0.35 * a).toFixed(3) + ')'); g.addColorStop(1, 'rgba(139,123,255,0)');
+      c.strokeStyle = g; c.lineCap = 'round'; c.lineWidth = 2.6;
+      c.beginPath(); c.moveTo(k.x, k.y); c.lineTo(tx, ty); c.stroke();
+      const h = c.createRadialGradient(k.x, k.y, 0, k.x, k.y, 7);
+      h.addColorStop(0, 'rgba(255,255,255,' + a.toFixed(3) + ')'); h.addColorStop(1, 'rgba(160,200,255,0)');
+      c.fillStyle = h; c.beginPath(); c.arc(k.x, k.y, 7, 0, 6.283); c.fill();
+      if (k.life >= k.max) s.comet = null;
+    }
+  },
+};
+const THEME_BG = { dark: 'sky', oled: 'sky', retro: 'pixel', matrix: 'rain', neon: 'grid', sakura: 'petals', sea: 'sea', space: 'space' };
 
 const fx = { cv: null, ctx: null, raf: 0, mode: '', last: 0, t: 0, s: null, cost: 0 };
 function fxMode() { return THEME_BG[document.documentElement.dataset.theme] || ''; }
@@ -345,7 +438,76 @@ LAUNCH.wave = {
     drawSea(o, c, o.tt, o.h * (0.62 - 0.75 * k * k), 14 + v * 2.5, 0.95);
   },
 };
-const LAUNCH_THEME = { matrix: 'matrix', neon: 'neon', sakura: 'sakura', sea: 'wave' };
+/* Солнечная система: восемь планет на наклонных орбитах (внутренние быстрее,
+   как у Кеплера), у Земли — Луна, у Сатурна — кольцо. Планеты за Солнцем
+   рисуются до него, перед — после. При разгоне орбиты сжимаются к Солнцу,
+   оно разгорается — и вспышка. */
+const PLANETS = [
+  { r: 0.15, p: 3.0, s: 2.4, col: ['#e9dccb', '#8d7f72'] },
+  { r: 0.22, p: 4.8, s: 3.8, col: ['#fff0c8', '#c9953f'] },
+  { r: 0.30, p: 7.0, s: 4.0, col: ['#bfe3ff', '#2f6fd6'], moon: true },
+  { r: 0.38, p: 10, s: 3.2, col: ['#ffc3a6', '#c2482a'] },
+  { r: 0.51, p: 17, s: 9.0, col: ['#fbe3c2', '#b8804f'] },
+  { r: 0.64, p: 25, s: 7.4, col: ['#fff1c9', '#c9a55b'], ring: true },
+  { r: 0.77, p: 34, s: 5.2, col: ['#e3fdff', '#5fc4cf'] },
+  { r: 0.89, p: 44, s: 5.0, col: ['#c9d6ff', '#3550d6'] },
+];
+LAUNCH.orbit = {
+  name: 'Солнечная система', burst: 1.6, flash: 'orbit',
+  init(o) {
+    o.st = Array.from({ length: 180 }, () => ({ x: Math.random() * o.w, y: Math.random() * o.h, z: Math.random() }));
+    o.pl = PLANETS.map(p => ({ ...p, a: Math.random() * 6.283 }));
+    o.moon = 0;
+    o.c.fillStyle = '#03040b'; o.c.fillRect(0, 0, o.w, o.h);
+  },
+  draw(o, c, dt, t, v) {
+    const { w, h } = o, cx = w / 2, cy = h / 2, tilt = 0.36;
+    const R = Math.min(w * 0.47, (h * 0.46) / tilt), sc = Math.max(0.7, Math.min(w, h) / 760);
+    const rush = Math.max(0, v - 5);
+    c.fillStyle = 'rgba(3,4,11,' + (rush > 0 ? 0.3 : 0.55) + ')'; c.fillRect(0, 0, w, h);
+    for (const p of o.st) { c.fillStyle = 'rgba(220,228,255,' + (0.15 + p.z * 0.5).toFixed(2) + ')'; c.fillRect(p.x, p.y, 0.6 + p.z, 0.6 + p.z); }
+    const shrink = 1 / (1 + rush * 0.09);
+    c.lineWidth = 1;
+    for (const p of o.pl) {
+      c.strokeStyle = 'rgba(150,160,255,' + (0.1 * shrink).toFixed(3) + ')';
+      c.beginPath(); c.ellipse(cx, cy, p.r * R * shrink, p.r * R * shrink * tilt, 0, 0, 6.283); c.stroke();
+      p.a += dt * (6.283 / p.p) * v * 0.6;
+    }
+    o.moon += dt * 4.2 * v * 0.6;
+    const sunR = (Math.min(w, h) * 0.045 + Math.sin(t * 3) * 0.6) * (1 + rush * 0.07);
+    const planet = p => {
+      const x = cx + Math.cos(p.a) * p.r * R * shrink, y = cy + Math.sin(p.a) * p.r * R * shrink * tilt;
+      const depth = 0.8 + 0.2 * Math.sin(p.a), r = p.s * sc * depth * 1.8;
+      if (p.ring) {
+        c.strokeStyle = 'rgba(230,212,160,.55)'; c.lineWidth = Math.max(1, r * 0.28);
+        c.beginPath(); c.ellipse(x, y, r * 2.1, r * 0.62, -0.25, Math.PI, 6.283); c.stroke();
+      }
+      // Освещённая сторона смотрит на Солнце.
+      const dx = cx - x, dy = cy - y, d = Math.hypot(dx, dy) || 1;
+      const g = c.createRadialGradient(x + (dx / d) * r * 0.45, y + (dy / d) * r * 0.45, r * 0.1, x, y, r);
+      g.addColorStop(0, p.col[0]); g.addColorStop(0.6, p.col[1]); g.addColorStop(1, 'rgba(8,8,20,.95)');
+      c.fillStyle = g; c.beginPath(); c.arc(x, y, r, 0, 6.283); c.fill();
+      if (p.ring) {
+        c.strokeStyle = 'rgba(240,224,180,.7)'; c.lineWidth = Math.max(1, r * 0.28);
+        c.beginPath(); c.ellipse(x, y, r * 2.1, r * 0.62, -0.25, 0, Math.PI); c.stroke();
+      }
+      if (p.moon) {
+        const mx = x + Math.cos(o.moon) * r * 2.6, my = y + Math.sin(o.moon) * r * 1.1;
+        c.fillStyle = '#d9dbe6'; c.beginPath(); c.arc(mx, my, Math.max(1, r * 0.32), 0, 6.283); c.fill();
+      }
+    };
+    // Сначала дальние (верх эллипса), потом Солнце, потом ближние.
+    for (const p of o.pl) if (Math.sin(p.a) < 0) planet(p);
+    const glow = c.createRadialGradient(cx, cy, sunR * 0.2, cx, cy, sunR * 4.2);
+    glow.addColorStop(0, 'rgba(255,214,120,.55)'); glow.addColorStop(0.35, 'rgba(255,150,60,.18)'); glow.addColorStop(1, 'rgba(255,120,40,0)');
+    c.fillStyle = glow; c.beginPath(); c.arc(cx, cy, sunR * 4.2, 0, 6.283); c.fill();
+    const sun = c.createRadialGradient(cx - sunR * 0.3, cy - sunR * 0.3, sunR * 0.1, cx, cy, sunR);
+    sun.addColorStop(0, '#fffbe8'); sun.addColorStop(0.5, '#ffd66b'); sun.addColorStop(1, '#ff8a2a');
+    c.fillStyle = sun; c.beginPath(); c.arc(cx, cy, sunR, 0, 6.283); c.fill();
+    for (const p of o.pl) if (Math.sin(p.a) >= 0) planet(p);
+  },
+};
+const LAUNCH_THEME = { matrix: 'matrix', neon: 'neon', sakura: 'sakura', sea: 'wave', space: 'orbit' };
 function launchPref() { const v = localStorage.getItem(FXL_KEY) || 'auto'; return v === 'auto' || v === 'random' || v === 'off' || LAUNCH[v] ? v : 'auto'; }
 let launchPick = { k: '', at: 0 };
 function launchKind() {

@@ -1,4 +1,4 @@
-/* ───────────── темы с живым фоном: Матрица, Кибер-неон, Японский сад, Девятый вал ─────────────
+/* ───────────── темы с живым фоном: Матрица, Кибер-неон, Японский сад, Девятый вал, Космос ─────────────
    Фон рисует 78-fx.js на холсте #fxSky; здесь — токены и характер темы.
    Панели полупрозрачные, чтобы фон просвечивал, но текст оставался читаемым. */
 :root[data-theme=matrix]{
@@ -43,5 +43,24 @@
   color-scheme:dark}
 :root[data-theme=sea] .page-title,:root[data-theme=sea] h1,:root[data-theme=sea] .mv-title{font-family:Georgia,"Times New Roman",serif; font-style:italic; color:#f6dca0; text-shadow:0 2px 14px rgba(242,193,78,.25)}
 
+:root[data-theme=space]{
+  --bg:#05060f; --bg2:#0b0e1f; --bg3:#141a36; --bg4:#1d2447; --side:#04050d;
+  --line:#1b2142; --line2:#29315e; --fg:#eef0ff; --mut:#aab1d8; --faint:#6e77a6;
+  --acc:#8b7bff; --acc-bg:#6c5ce7; --acc-fg:#fff; --acc2:#56e0b4; --gold:#ffcf6b; --red:#ff6b7f; --blue:#4fd1ff; --pink:#ff8ad8; --chip:#141a36;
+  --sh-1:0 0 0 1px rgba(139,123,255,.08),0 6px 20px rgba(0,0,0,.55); --sh-2:0 0 0 1px rgba(139,123,255,.22),0 20px 60px rgba(0,0,0,.6);
+  color-scheme:dark}
+/* Туманности — неподвижный слой страницы: ничего не стоят в кадре и видны,
+   даже когда живой фон выключен. Звёзды, комета и планета — на холсте. */
+:root[data-theme=space] body{background-color:var(--bg); background-image:
+  radial-gradient(ellipse 60% 45% at 18% 22%,rgba(108,92,231,.20),transparent 70%),
+  radial-gradient(ellipse 50% 40% at 82% 12%,rgba(79,209,255,.10),transparent 70%),
+  radial-gradient(ellipse 55% 50% at 70% 85%,rgba(255,138,216,.09),transparent 70%),
+  radial-gradient(ellipse 40% 30% at 35% 70%,rgba(86,224,180,.06),transparent 70%);
+  background-attachment:fixed}
+:root[data-theme=space] .page-title,:root[data-theme=space] h1,:root[data-theme=space] .mv-title{color:#f4f2ff; letter-spacing:.015em; text-shadow:0 0 18px rgba(139,123,255,.55),0 0 2px rgba(79,209,255,.4)}
+:root[data-theme=space] .btn.primary,:root[data-theme=space] button.primary{box-shadow:0 0 16px rgba(139,123,255,.45)}
+:root[data-theme=space] #nav button.on{box-shadow:inset 3px 0 0 var(--blue),0 0 18px rgba(139,123,255,.18)}
+:root[data-theme=space] .card{background:color-mix(in srgb,var(--bg2) 90%,transparent)}
+
 /* фон темы просвечивает сквозь каркас */
-:root[data-theme=matrix] .sidebar,:root[data-theme=neon] .sidebar,:root[data-theme=sakura] .sidebar,:root[data-theme=sea] .sidebar{background:color-mix(in srgb,var(--side) 82%,transparent); backdrop-filter:blur(6px)}
+:root[data-theme=matrix] .sidebar,:root[data-theme=neon] .sidebar,:root[data-theme=sakura] .sidebar,:root[data-theme=sea] .sidebar,:root[data-theme=space] .sidebar{background:color-mix(in srgb,var(--side) 82%,transparent); backdrop-filter:blur(6px)}

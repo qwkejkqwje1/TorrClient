@@ -28,6 +28,68 @@
   color-scheme:dark;
 }
 
+/* ───────────── заставка при запуске: Солнечная система ─────────────
+   Чистый CSS: планеты бегут по наклонным орбитам (3D-поворот плоскости),
+   сами планеты всегда смотрят на зрителя — их поворот гасит поворот орбиты.
+   Внутренние планеты быстрее внешних, у Земли Луна, у Сатурна кольцо.
+   Заставка не зависит от темы. Выключается в Настройках → Оформление. */
+.splash{position:fixed; inset:0; z-index:1000; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; overflow:hidden;
+  color:#e9ecff; font-family:var(--font); transition:opacity .55s ease,visibility .55s;
+  background:radial-gradient(ellipse 60% 45% at 22% 20%,rgba(108,92,231,.24),transparent 70%),radial-gradient(ellipse 50% 40% at 85% 15%,rgba(79,209,255,.12),transparent 70%),radial-gradient(ellipse 55% 45% at 70% 88%,rgba(255,138,216,.10),transparent 70%),#03040b}
+.splash.out{opacity:0; visibility:hidden; pointer-events:none}
+.splash[hidden]{display:none}
+.sp-stars,.sp-stars::after{position:absolute; inset:0; pointer-events:none; background-image:
+  radial-gradient(1px 1px at 20px 30px,#fff,transparent 70%),radial-gradient(1px 1px at 140px 70px,rgba(255,255,255,.8),transparent 70%),
+  radial-gradient(1.6px 1.6px at 90px 160px,#cfd8ff,transparent 70%),radial-gradient(1px 1px at 200px 120px,rgba(255,240,220,.9),transparent 70%),
+  radial-gradient(1px 1px at 60px 210px,rgba(255,255,255,.6),transparent 70%),radial-gradient(1.3px 1.3px at 230px 20px,#fff,transparent 70%);
+  background-size:250px 250px}
+.sp-stars::after{content:''; background-size:370px 370px; background-position:110px 60px; opacity:.5; animation:sp-tw 2.6s ease-in-out infinite alternate}
+@keyframes sp-tw{to{opacity:1}}
+.sp-stage{--W:min(86vmin,760px); position:relative; width:var(--W); height:var(--W); margin:calc(var(--W) * -0.27) 0; perspective:1800px; pointer-events:none}
+.sp-sys{position:absolute; inset:0; transform-style:preserve-3d; transform:rotateX(64deg)}
+.sp-sun{position:absolute; left:50%; top:50%; width:9%; height:9%; border-radius:50%; transform:translate(-50%,-50%) rotateX(-64deg);
+  background:radial-gradient(circle at 40% 38%,#fffbe8 0,#ffd66b 45%,#ff8a2a 100%);
+  box-shadow:0 0 24px 6px rgba(255,190,90,.6),0 0 80px 28px rgba(255,140,50,.22); animation:sp-sun 3.2s ease-in-out infinite}
+@keyframes sp-sun{50%{box-shadow:0 0 30px 9px rgba(255,200,100,.7),0 0 110px 40px rgba(255,140,50,.3)}}
+.sp-orb{position:absolute; left:50%; top:50%; width:var(--d); height:var(--d); margin:calc(var(--d) / -2) 0 0 calc(var(--d) / -2); border-radius:50%;
+  border:1.5px solid rgba(160,170,255,.2); box-sizing:border-box; transform-style:preserve-3d;
+  animation:sp-orbit var(--t) linear infinite; animation-delay:calc(var(--t) * var(--o) * -1)}
+.sp-orb>i{position:absolute; left:50%; top:0; width:calc(var(--W) * var(--s) / 100); height:calc(var(--W) * var(--s) / 100); border-radius:50%;
+  background:radial-gradient(circle at 34% 34%,var(--c1),var(--c2) 62%,#07070f 100%); transform-style:preserve-3d;
+  transform:translate(-50%,-50%) rotateX(-64deg); animation:sp-face var(--t) linear infinite; animation-delay:calc(var(--t) * var(--o) * -1)}
+@keyframes sp-orbit{to{transform:rotateZ(360deg)}}
+@keyframes sp-face{from{transform:translate(-50%,-50%) rotateZ(0deg) rotateX(-64deg)}to{transform:translate(-50%,-50%) rotateZ(-360deg) rotateX(-64deg)}}
+.sp-orb.p1{--d:17%; --t:4s; --s:1.1; --o:.1; --c1:#e9dccb; --c2:#8d7f72}
+.sp-orb.p2{--d:25%; --t:6.5s; --s:1.7; --o:.55; --c1:#fff0c8; --c2:#c9953f}
+.sp-orb.p3{--d:34%; --t:9s; --s:1.8; --o:.82; --c1:#bfe3ff; --c2:#2f6fd6}
+.sp-orb.p4{--d:43%; --t:13s; --s:1.4; --o:.3; --c1:#ffc3a6; --c2:#c2482a}
+.sp-orb.p5{--d:58%; --t:20s; --s:3.6; --o:.66; --c1:#fbe3c2; --c2:#b8804f}
+.sp-orb.p6{--d:72%; --t:28s; --s:3; --o:.16; --c1:#fff1c9; --c2:#c9a55b}
+.sp-orb.p7{--d:85%; --t:38s; --s:2.2; --o:.44; --c1:#e3fdff; --c2:#5fc4cf}
+.sp-orb.p8{--d:97%; --t:48s; --s:2.1; --o:.9; --c1:#c9d6ff; --c2:#3550d6}
+/* Юпитер в полосах */
+.sp-orb.p5>i{background:radial-gradient(circle at 34% 34%,rgba(255,240,215,.5),transparent 55%),repeating-linear-gradient(-14deg,#e8c49a 0 12%,#b8804f 12% 20%,#f1d9b8 20% 30%),#b8804f; box-shadow:inset -6px -4px 10px rgba(5,5,15,.75)}
+/* Луна вокруг Земли */
+.sp-orb>i>.moon{position:absolute; left:50%; top:50%; width:34%; height:34%; border-radius:50%; background:#d9dbe6; animation:sp-moon 2.2s linear infinite}
+@keyframes sp-moon{from{transform:translate(-50%,-50%) rotate(0deg) translateX(270%)}to{transform:translate(-50%,-50%) rotate(360deg) translateX(270%)}}
+/* Сатурн: задняя половина кольца под планетой, передняя — поверх */
+.sp-orb>i.ringed{background:none}
+.sp-orb>i.ringed>b{position:absolute; inset:0; border-radius:50%; background:radial-gradient(circle at 34% 34%,var(--c1),var(--c2) 62%,#07070f 100%)}
+.sp-orb>i.ringed::before,.sp-orb>i.ringed::after{content:''; position:absolute; left:50%; top:50%; width:250%; height:72%; box-sizing:border-box; border-radius:50%;
+  border:2px solid rgba(232,214,160,.78); box-shadow:0 0 0 2px rgba(214,196,150,.25); transform:translate(-50%,-50%) rotate(-18deg)}
+.sp-orb>i.ringed::after{clip-path:inset(50% 0 0 0)}
+.sp-brand{position:relative; font-size:clamp(26px,4.6vmin,46px); font-weight:700; letter-spacing:.02em; text-shadow:0 0 26px rgba(139,123,255,.6)}
+.sp-brand b{color:#9d8fff}
+.sp-status{position:relative; min-height:20px; font-size:13.5px; color:#9aa3cf; text-align:center; max-width:min(560px,90vw); line-height:1.5}
+.sp-bar{position:relative; width:180px; height:2px; border-radius:2px; overflow:hidden; background:rgba(160,170,255,.14)}
+.sp-bar::after{content:''; position:absolute; inset:0; width:40%; background:linear-gradient(90deg,transparent,#8b7bff,#4fd1ff,transparent); animation:sp-bar 1.4s ease-in-out infinite}
+@keyframes sp-bar{from{transform:translateX(-100%)}to{transform:translateX(250%)}}
+.splash.fail .sp-status{color:#ff9aa8}
+.splash.fail .sp-bar{display:none}
+.sp-retry{position:relative; margin-top:6px}
+@media (prefers-reduced-motion:reduce){
+  .splash *,.splash *::before,.splash *::after{animation-play-state:paused!important}
+}
 /* ───────────── основа ───────────── */
 *{box-sizing:border-box}
 html,body{min-height:100%}
@@ -927,6 +989,94 @@ tr:hover td{background:var(--hover)}
 .tname .tstat{flex:none; font-size:11.5px}
 .tcell{color:var(--mut); white-space:nowrap; font-variant-numeric:tabular-nums}
 
+/* ───────────── здоровье раздачи, озвучки, инфографика загрузок ─────────────
+   Красный — раздача, скорее всего, не запустится (нет сидов, нет пиров, данные
+   стоят); жёлтый — запустится, но медленно. Цвета — токены темы (--red, --gold),
+   поэтому полоски выглядят своими в любой теме. */
+.hbar{position:absolute; left:0; right:0; bottom:0; height:5px; z-index:6; pointer-events:auto; cursor:help}
+.hbar.h-bad{background:var(--red); box-shadow:0 0 12px color-mix(in srgb,var(--red) 70%,transparent),0 -1px 0 rgba(0,0,0,.35)}
+.hbar.h-weak{background:var(--gold); box-shadow:0 0 10px color-mix(in srgb,var(--gold) 45%,transparent)}
+.tile.result.is-dead .result-poster img{filter:saturate(.35) brightness(.8)}
+.tile.result.is-dead:hover .result-poster img{filter:none}
+
+/* окно ожидания и панель подгрузки: полоса снизу и строка с причиной */
+.prep-health{font-size:12.5px; line-height:1.45; margin:-4px 0 12px; padding:7px 10px; border-radius:var(--r-sm)}
+.modal.prep.h-bad .prep-health,.dlpanel.h-bad .prep-health{color:var(--red); background:var(--err-soft)}
+.modal.prep.h-weak .prep-health,.dlpanel.h-weak .prep-health{color:var(--gold); background:var(--warn-soft)}
+.modal.prep.h-bad,.dlpanel.h-bad{box-shadow:inset 0 -4px 0 var(--red),var(--sh-2)}
+.modal.prep.h-weak,.dlpanel.h-weak{box-shadow:inset 0 -4px 0 var(--gold),var(--sh-2)}
+.dlpanel.h-bad{border-color:color-mix(in srgb,var(--red) 55%,transparent)}
+.dlpanel .prep-health{margin:6px 0 0}
+.dl-boost{display:flex; gap:8px; margin-top:10px}
+.dl-boost.hidden{display:none}
+.dl-boost button{flex:1; min-height:32px; font-size:13px}
+.dl-boost [data-boost]{background:color-mix(in srgb,var(--gold) 16%,var(--bg3)); color:var(--fg); border-color:color-mix(in srgb,var(--gold) 45%,transparent)}
+.dl-boost [data-boost]:disabled{opacity:.6}
+
+/* раздачи в карточке фильма */
+.rel-row.h-bad{box-shadow:inset 3px 0 0 var(--red)}
+.rel-row.h-weak{box-shadow:inset 3px 0 0 var(--gold)}
+.rel-health{display:block; font-size:12px; margin-top:3px}
+.rel-health.h-bad{color:var(--red)}
+.rel-health.h-weak{color:var(--gold)}
+.chip.dub{background:color-mix(in srgb,var(--acc) 10%,var(--chip)); color:var(--fg); font-weight:550}
+.chip.dub.on{background:var(--acc-soft); color:var(--acc); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--acc) 45%,transparent)}
+.mv-dubs{align-items:center}
+.mv-chs-l{font-size:12.5px; color:var(--faint); margin-right:2px}
+
+/* подписка: выбор озвучки */
+.sub-dub{display:inline-flex; align-items:center; gap:8px; margin-top:8px; font-size:12.5px; color:var(--mut)}
+.sub-dub select{width:auto; min-height:30px; padding:2px 8px; font-size:13px}
+
+/* ── Загрузки: сводка ── */
+.dl-dash{display:grid; grid-template-columns:minmax(0,1.7fr) minmax(240px,1fr); gap:14px; margin-bottom:12px}
+.dl-speed,.dl-mix{background:var(--bg2); border:1px solid var(--line); border-radius:var(--r-lg); padding:12px 14px; min-width:0}
+.dl-now{display:flex; align-items:baseline; gap:14px; margin-bottom:6px; font-variant-numeric:tabular-nums}
+.dl-now .dl-down{font-size:22px; font-weight:700; color:var(--acc)}
+.dl-now .dl-up{font-size:14px; color:var(--acc2)}
+.dl-chart{display:block; width:100%; height:96px}
+.dc-grid line{stroke:var(--line); stroke-width:1; vector-effect:non-scaling-stroke}
+.dc-area{fill:color-mix(in srgb,var(--acc) 16%,transparent); stroke:none}
+.dc-down{fill:none; stroke:var(--acc); stroke-width:2; vector-effect:non-scaling-stroke; stroke-linejoin:round}
+.dc-up{fill:none; stroke:var(--acc2); stroke-width:1.5; stroke-dasharray:4 3; vector-effect:non-scaling-stroke}
+.dl-axis{display:flex; justify-content:space-between; font-size:11px; color:var(--faint); margin-top:2px}
+.dl-mix-h{font-size:12px; font-weight:600; color:var(--faint); text-transform:uppercase; letter-spacing:.05em; margin-bottom:10px}
+.dl-stack{display:flex; height:14px; border-radius:7px; overflow:hidden; background:var(--bg4); gap:2px}
+.dl-stack i{display:block; min-width:6px; height:100%}
+.ds-ok{background:var(--acc2)} .ds-idle{background:var(--faint); opacity:.55} .ds-weak{background:var(--gold)} .ds-bad{background:var(--red)}
+.dl-legend{display:flex; flex-wrap:wrap; gap:6px 14px; margin-top:10px; font-size:12.5px; color:var(--mut)}
+.dl-lg{display:inline-flex; align-items:center; gap:6px}
+.dl-lg i{width:10px; height:10px; border-radius:3px; display:inline-block}
+.dl-lg i.ds-idle{opacity:.8}
+.dl-alert{margin-top:10px; padding:8px 10px; border-radius:var(--r-sm); background:var(--err-soft); color:var(--red); font-size:12.5px; line-height:1.45}
+.dl-tune{display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-top:10px; padding:9px 12px; border-radius:var(--r); background:var(--warn-soft); border:1px solid color-mix(in srgb,var(--gold) 35%,transparent); font-size:13px}
+.dl-tune span{flex:1; min-width:220px}
+.dl-tune button{flex:none}
+
+/* ── Загрузки: строки ── */
+.trow{grid-template-columns:minmax(220px,2fr) 110px 84px 150px 76px 92px 150px 96px}
+.trow.h-bad{box-shadow:inset 0 -2px 0 var(--red)}
+.trow.h-weak{box-shadow:inset 0 -2px 0 color-mix(in srgb,var(--gold) 70%,transparent)}
+.hdot{flex:none; width:9px; height:9px; border-radius:50%; background:var(--faint); opacity:.6}
+.hdot.hd-ok{background:var(--acc2); opacity:1; box-shadow:0 0 6px color-mix(in srgb,var(--acc2) 60%,transparent)}
+.hdot.hd-idle{background:var(--faint); opacity:.55}
+.hdot.hd-weak{background:var(--gold); opacity:1}
+.hdot.hd-bad{background:var(--red); opacity:1; animation:hdpulse 1.4s ease-in-out infinite}
+@keyframes hdpulse{50%{box-shadow:0 0 0 5px color-mix(in srgb,var(--red) 22%,transparent)}}
+.tboost{flex:none; min-height:0; width:26px; height:26px; padding:0; border-radius:50%; font-size:13px; background:color-mix(in srgb,var(--gold) 16%,var(--bg3)); border:1px solid color-mix(in srgb,var(--gold) 40%,transparent)}
+.tboost.hidden{display:none}
+.tcell.tdl{display:flex; align-items:center; gap:8px}
+.tcell.tdl [data-f=dl]{min-width:62px}
+.tspark{display:inline-flex; width:64px; height:18px}
+.spark{display:block; width:64px; height:18px}
+.sp-area{fill:color-mix(in srgb,var(--acc) 18%,transparent)}
+.sp-line{fill:none; stroke:var(--acc); stroke-width:1.5; vector-effect:non-scaling-stroke}
+.trow.h-bad .sp-line{stroke:var(--red)} .trow.h-bad .sp-area{fill:var(--err-soft)}
+@media (max-width:760px){
+  .dl-dash{grid-template-columns:1fr}
+  .tspark{display:none}
+}
+@media (prefers-reduced-motion:reduce){ .hdot.hd-bad{animation:none} }
 /* ───────────── шапка: «Сейчас играет», уведомления; поиск: крестик, карточка ───────────── */
 .tb-notif{position:relative}
 .tb-badge{position:absolute; top:3px; right:2px; min-width:16px; height:16px; padding:0 4px; border-radius:8px; background:var(--red); color:#fff; font-size:10px; font-weight:700; line-height:16px}
@@ -986,6 +1136,7 @@ tr:hover td{background:var(--hover)}
 .fx-flash.film{background:#f4e6c4; animation:filmflash .6s steps(4) forwards}
 .fx-flash.sakura{background:radial-gradient(circle,#fff 0,rgba(255,200,220,.9) 40%,rgba(246,240,228,0) 80%)}
 .fx-flash.neon{background:radial-gradient(circle,#fff 0,rgba(0,240,255,.8) 28%,rgba(255,43,214,.5) 55%,rgba(13,2,33,0) 80%)}
+.fx-flash.orbit{background:radial-gradient(circle,#fffbe8 0,rgba(255,214,107,.85) 26%,rgba(139,123,255,.4) 55%,rgba(5,6,15,0) 80%)}
 .fx-flash.sea{background:radial-gradient(ellipse at 50% 60%,#fff6dc 0,rgba(242,193,78,.75) 30%,rgba(95,201,181,.35) 60%,rgba(6,19,31,0) 85%)}
 @keyframes filmflash{0%{opacity:0}25%{opacity:1}50%{opacity:.4}75%{opacity:.9}100%{opacity:0}}
 /* ───────────── НАСТРОЙКИ ───────────── */
@@ -1175,7 +1326,7 @@ tr:hover td{background:var(--hover)}
 :root[data-theme=retro] main.rt-enter{animation:rtenter .22s steps(3)}
 @keyframes rtenter{from{opacity:0; transform:translateX(-12px)}}
 @media (prefers-reduced-motion:reduce){:root[data-theme=retro] body::after,:root[data-theme=retro] .page-title::after,:root[data-theme=retro] #nav button.on::before{animation:none}}
-/* ───────────── темы с живым фоном: Матрица, Кибер-неон, Японский сад, Девятый вал ─────────────
+/* ───────────── темы с живым фоном: Матрица, Кибер-неон, Японский сад, Девятый вал, Космос ─────────────
    Фон рисует 78-fx.js на холсте #fxSky; здесь — токены и характер темы.
    Панели полупрозрачные, чтобы фон просвечивал, но текст оставался читаемым. */
 :root[data-theme=matrix]{
@@ -1220,5 +1371,24 @@ tr:hover td{background:var(--hover)}
   color-scheme:dark}
 :root[data-theme=sea] .page-title,:root[data-theme=sea] h1,:root[data-theme=sea] .mv-title{font-family:Georgia,"Times New Roman",serif; font-style:italic; color:#f6dca0; text-shadow:0 2px 14px rgba(242,193,78,.25)}
 
+:root[data-theme=space]{
+  --bg:#05060f; --bg2:#0b0e1f; --bg3:#141a36; --bg4:#1d2447; --side:#04050d;
+  --line:#1b2142; --line2:#29315e; --fg:#eef0ff; --mut:#aab1d8; --faint:#6e77a6;
+  --acc:#8b7bff; --acc-bg:#6c5ce7; --acc-fg:#fff; --acc2:#56e0b4; --gold:#ffcf6b; --red:#ff6b7f; --blue:#4fd1ff; --pink:#ff8ad8; --chip:#141a36;
+  --sh-1:0 0 0 1px rgba(139,123,255,.08),0 6px 20px rgba(0,0,0,.55); --sh-2:0 0 0 1px rgba(139,123,255,.22),0 20px 60px rgba(0,0,0,.6);
+  color-scheme:dark}
+/* Туманности — неподвижный слой страницы: ничего не стоят в кадре и видны,
+   даже когда живой фон выключен. Звёзды, комета и планета — на холсте. */
+:root[data-theme=space] body{background-color:var(--bg); background-image:
+  radial-gradient(ellipse 60% 45% at 18% 22%,rgba(108,92,231,.20),transparent 70%),
+  radial-gradient(ellipse 50% 40% at 82% 12%,rgba(79,209,255,.10),transparent 70%),
+  radial-gradient(ellipse 55% 50% at 70% 85%,rgba(255,138,216,.09),transparent 70%),
+  radial-gradient(ellipse 40% 30% at 35% 70%,rgba(86,224,180,.06),transparent 70%);
+  background-attachment:fixed}
+:root[data-theme=space] .page-title,:root[data-theme=space] h1,:root[data-theme=space] .mv-title{color:#f4f2ff; letter-spacing:.015em; text-shadow:0 0 18px rgba(139,123,255,.55),0 0 2px rgba(79,209,255,.4)}
+:root[data-theme=space] .btn.primary,:root[data-theme=space] button.primary{box-shadow:0 0 16px rgba(139,123,255,.45)}
+:root[data-theme=space] #nav button.on{box-shadow:inset 3px 0 0 var(--blue),0 0 18px rgba(139,123,255,.18)}
+:root[data-theme=space] .card{background:color-mix(in srgb,var(--bg2) 90%,transparent)}
+
 /* фон темы просвечивает сквозь каркас */
-:root[data-theme=matrix] .sidebar,:root[data-theme=neon] .sidebar,:root[data-theme=sakura] .sidebar,:root[data-theme=sea] .sidebar{background:color-mix(in srgb,var(--side) 82%,transparent); backdrop-filter:blur(6px)}
+:root[data-theme=matrix] .sidebar,:root[data-theme=neon] .sidebar,:root[data-theme=sakura] .sidebar,:root[data-theme=sea] .sidebar,:root[data-theme=space] .sidebar{background:color-mix(in srgb,var(--side) 82%,transparent); backdrop-filter:blur(6px)}

@@ -27,7 +27,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -1034,7 +1033,7 @@ func (c *Comp) startPlayer(p *Player, args []string, hash string, fileID int, po
 	}
 	args = append(args, channel.args...)
 
-	cmd := exec.Command(p.Path, args...)
+	cmd := childCommand(p.Path, args...)
 	if err := cmd.Start(); err != nil {
 		return false, false, err
 	}

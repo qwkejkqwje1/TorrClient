@@ -76,7 +76,7 @@ function renderSettings(root) {
       <div id="wfLog" class="mono" style="margin-top:10px; max-height:160px; overflow:auto; white-space:pre-wrap"></div>
     </div>
     <div class="card"><h3>Где хранятся данные</h3>
-      <p class="page-sub">Кэш — постеры, оценки и журнал работы. Потерять его не страшно: постеры и оценки соберутся заново. Поэтому папку кэша можно указать на диск, который очищается при перезагрузке.</p>
+      <p class="page-sub">Кэш — постеры, оценки, журнал работы и временные файлы TorrServer и плееров (подпапка tc-temp — вместо системного %TEMP% на диске C:; залежавшееся дольше суток удаляется при запуске). Потерять его не страшно: постеры и оценки соберутся заново. Поэтому папку кэша можно указать на диск, который очищается при перезагрузке.</p>
       <div class="row wrap">
         <input id="cfPath" value="${state.hello.cache_folder || ''}" style="flex:2">
         <button id="cfBrowse">Обзор</button>
@@ -122,10 +122,16 @@ function renderSettings(root) {
       <p class="page-sub">Кнопка 🌓 в шапке и клавиша T перебирают темы по кругу.</p>
       <label class="check" title="Звездопад на фоне «Графита», пиксельные звёзды «Денди», варп-прыжок при запуске просмотра"><input type="checkbox" id="fxToggle" ${localStorage.getItem('tc_fx') === '0' ? '' : 'checked'}> Живой фон темы (звёзды, дождь символов, лепестки, море)</label>
       <div class="row wrap" style="margin-top:8px; align-items:center; gap:8px"><span>Анимация запуска просмотра:</span>${raw(launchSelectHtml())}</div>
+      <div class="row wrap" style="margin-top:8px; align-items:center; gap:8px"><label class="check" style="margin:0" title="Солнечная система, пока интерфейс загружается"><input type="checkbox" id="splashToggle" ${localStorage.getItem('tc_splash') === '0' ? '' : 'checked'}> Заставка при запуске (Солнечная система)</label><button id="splashTry" type="button">Показать</button></div>
     </div>
     <div class="card" id="remoteCard"><h3>Доступ с телефона</h3>
       <p class="page-sub">Откройте TorrClient на телефоне в той же Wi-Fi-сети: наведите камеру на QR-код или введите адрес и PIN. С телефона можно искать, добавлять раздачи и запускать просмотр на компьютере.</p>
       <div id="remoteBox"><div class="hint">Загрузка…</div></div>
+    </div>
+    <div class="card"><h3>Слабые раздачи</h3>
+      <p class="page-sub">Красная полоска внизу постера, в окне ожидания и в «Загрузках» — раздача, скорее всего, не запустится (нет сидов или пиров, данные стоят), жёлтая — будет тормозить. Усиление добавляет раздаче публичные трекеры, а сервер настраивает под слабые раздачи: больше соединений, кэш, чтение вперёд, ретрекеры.</p>
+      <label class="check" style="margin:0"><input type="checkbox" id="autoBoost" ${autoBoostOn() ? 'checked' : ''}> Усиливать слабые раздачи сами: трекеры — сразу, настройки сервера — только перед открытием плеера и когда больше ничего не играет</label>
+      <div class="row wrap" style="margin-top:8px; align-items:center; gap:8px"><button id="boostTune" type="button">Оптимизировать сервер</button><span id="boostOut" class="page-sub" style="margin:0"></span></div>
     </div>
     <div class="card"><h3>Автооткрытие и встроенные</h3>
       <label style="margin:0"><input type="checkbox" id="autoOpen" ${localStorage.getItem('tc_autoopen') !== '0' ? 'checked' : ''}> Автоматически открывать UI после добавления торрента</label>
@@ -169,6 +175,23 @@ function renderSettings(root) {
   $('#npAdd').addEventListener('click', addProfile);
   { const fxt = $('#fxToggle'); if (fxt) fxt.addEventListener('change', () => { savePref('tc_fx', fxt.checked ? '1' : '0'); fxApply(); }); }
   bindLaunchSelect();
+  { const st = $('#splashToggle'); if (st) st.addEventListener('change', () => savePref('tc_splash', st.checked ? '1' : '0')); }
+  { const sb = $('#splashTry'); if (sb) sb.addEventListener('click', () => splashPreview()); }
+  { const ab = $('#autoBoost'); if (ab) ab.addEventListener('change', () => { savePref(AUTOBOOST_KEY, ab.checked ? '1' : '0'); toast(ab.checked ? 'Слабые раздачи усиливаются сами' : 'Автоусиление выключено — кнопка «⚡ Усилить» остаётся'); }); }
+  { const bt = $('#boostTune'), out = $('#boostOut');
+    if (bt) bt.addEventListener('click', async () => {
+      bt.disabled = true; out.textContent = 'Смотрю настройки сервера…';
+      try {
+        const plan = await api('/api/boost', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dry: true }) });
+        const tips = plan.notes && plan.notes.length ? ' Советы: ' + plan.notes.join('; ') + '.' : '';
+        if (!plan.changes || !plan.changes.length) { out.textContent = 'Настройки уже подходят для слабых раздач.' + tips; return; }
+        if (!confirm('Сервер изменит: ' + plan.changes.join('; ') + '.\n\nTorrServer перезапустит торрент-клиент — идущий показ прервётся на несколько секунд. Применить?')) { out.textContent = 'Можно изменить: ' + plan.changes.join('; ') + '.' + tips; return; }
+        const j = await api('/api/boost', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ settings: true }) });
+        out.textContent = (j.changes && j.changes.length ? 'Готово: ' + j.changes.join('; ') + '.' : 'Ничего не изменилось.') + (j.notes && j.notes.length ? ' ' + j.notes.join('; ') + '.' : '');
+        state.cache = null;
+      } catch (e) { out.textContent = 'Не удалось: ' + e.message; }
+      finally { bt.disabled = false; }
+    }); }
   $('#wfReg').addEventListener('click', async () => {
     try { await api('/api/reg?action=install', { method: 'POST' }); toast('Протокол magnet:// зарегистрирован. Проверьте, что TorrClient — браузер по умолчанию для magnet.'); renderServerStatus(); } catch (e) { toast(e.message, true); }
   });
@@ -209,7 +232,7 @@ function renderSettings(root) {
   // настройки, поэтому отдельная ветка на каждую папку ничего не добавляла бы,
   // кроме повода забыть про новую.
   $('#wfBrowse').addEventListener('click', () => setFolderFromPrompt('watch', 'Папка для watch (.torrent):'));
-  $('#cfBrowse').addEventListener('click', () => setFolderFromPrompt('cache', 'Папка кэша (постеры, оценки, журнал):'));
+  $('#cfBrowse').addEventListener('click', () => setFolderFromPrompt('cache', 'Папка кэша (постеры, оценки, журнал, временные файлы):'));
   $('#dfBrowse').addEventListener('click', () => setFolderFromPrompt('data', 'Папка постоянных данных (отметки просмотра, избранное):'));
   hookFolderFix(root);
   const so = $('#setOpenTs'); if (so) so.addEventListener('click', openServerInBrowser);

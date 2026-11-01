@@ -16,7 +16,7 @@ function renderSubs(root) {
   paintSubsBody();
   // Список спрашивается у демона, а не берётся из памяти: подписки живут с ним
   // и меняются в том числе пока страница была закрыта.
-  loadSubs().then(paintSubsBody).catch(() => {});
+  Promise.all([loadSubs(), loadDubPrefs()]).then(paintSubsBody).catch(() => {});
 }
 function paintSubsBody() {
   const body = $('#subBody'); if (!body) return;
@@ -32,15 +32,37 @@ function paintSubsBody() {
     b('[data-sub-check]', subsCheck);
     b('[data-sub-seen]', () => subsSeen(id));
     b('[data-sub-del]', () => subsRemove(id));
+    const ds = card.querySelector('[data-sub-dub]');
+    if (ds) ds.addEventListener('change', async () => {
+      const s = (state.subs || []).find(x => x.id === id); if (!s) return;
+      await setDubFor(s.title, ds.value);
+      toast(ds.value ? '«' + s.title + '»: жду серии в озвучке ' + ds.value : '«' + s.title + '»: любая озвучка');
+    });
   });
 }
 /* subsArrived — демон нашёл новые серии. Счётчик подписки растёт сразу, чтобы
    вкладка показала это без перезагрузки, а полный список перечитывается только
    тогда, когда открыт раздел подписок. */
+/* Одна и та же находка дважды не объявляется. Ключ — подписка, сезон, серия
+   и что именно случилось (вышла в эфир или появилась раздача). Демон с 2.6
+   сам не повторяется; это страховка — например, после восстановления старой
+   резервной копии подписок или от второго окна программы. */
+const SUBS_SEEN_KEY = 'tc_subs_seen';
+function subsAnnouncedBefore(d) {
+  if (!d.season && !d.episode) return false;
+  const key = [d.id, d.season || 0, d.episode || 0, d.aired ? 'air' : 'rel'].join(':');
+  let list = [];
+  try { list = JSON.parse(localStorage.getItem(SUBS_SEEN_KEY) || '[]'); if (!Array.isArray(list)) list = []; } catch {}
+  if (list.includes(key)) return true;
+  list.push(key);
+  try { localStorage.setItem(SUBS_SEEN_KEY, JSON.stringify(list.slice(-200))); } catch {}
+  return false;
+}
 function subsArrived(d) {
   if (!d || !d.id) return;
   const s = (state.subs || []).find(x => x.id === d.id);
   if (!s) { loadSubs(); return; }
+  if (subsAnnouncedBefore(d)) return;
   s.new_count = (Number(s.new_count) || 0) + (Number(d.count) || 0);
   if (d.season) s.season = d.season;
   if (d.episode) s.episode = d.episode;

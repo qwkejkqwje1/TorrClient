@@ -11,6 +11,33 @@
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+<!-- Заставка: Солнечная система, пока интерфейс поднимается (03-splash.css).
+     Убирает её загрузка (splashHide в 00-core.js); если скрипт не дошёл —
+     сама через 15 секунд. Выключается в Настройках → Оформление. -->
+<div id="splash" class="splash" role="status" aria-live="polite">
+  <div class="sp-stars" aria-hidden="true"></div>
+  <div class="sp-stage" aria-hidden="true"><div class="sp-sys">
+    <div class="sp-sun"></div>
+    <div class="sp-orb p1"><i></i></div>
+    <div class="sp-orb p2"><i></i></div>
+    <div class="sp-orb p3"><i><b class="moon"></b></i></div>
+    <div class="sp-orb p4"><i></i></div>
+    <div class="sp-orb p5"><i></i></div>
+    <div class="sp-orb p6"><i class="ringed"><b></b></i></div>
+    <div class="sp-orb p7"><i></i></div>
+    <div class="sp-orb p8"><i></i></div>
+  </div></div>
+  <div class="sp-brand">Torr<b>Client</b></div>
+  <div class="sp-bar" aria-hidden="true"></div>
+  <div class="sp-status" id="splashStatus">Запуск…</div>
+</div>
+<script>
+(function () {
+  var s = document.getElementById('splash');
+  try { if (localStorage.getItem('tc_splash') === '0') { s.hidden = true; return; } } catch (e) {}
+  setTimeout(function () { if (!s.hidden && !s.classList.contains('fail')) { s.classList.add('out'); setTimeout(function () { s.hidden = true; }, 700); } }, 15000);
+})();
+</script>
 <!-- Каркас 2.0: боковая панель разделов слева, сверху — строка с поиском-палитрой
      и быстрыми действиями. На телефоне панель уходит вниз полосой вкладок. -->
 <div class="shell">

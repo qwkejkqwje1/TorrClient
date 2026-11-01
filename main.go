@@ -98,6 +98,7 @@ func main() {
 	// их нечем восстановить. Читаются до запуска службы, иначе первый же запрос
 	// интерфейса вернул бы пустой список и стёр бы его на диске.
 	loadSubs()
+	loadDubs()
 	// Отметки просмотра читаются до запуска службы: ими пользуется и плейлист,
 	// и продолжение с места остановки.
 	viewedMarks.load()
@@ -179,6 +180,10 @@ func main() {
 	mux.HandleFunc("/api/torznab/discover/add", c.apiTorznabDiscoverAdd)
 	mux.HandleFunc("/api/torznab/apps", c.apiTorznabApps)
 	mux.HandleFunc("/api/autobuffer", c.apiAutoBuffer)
+	// Слабая раздача: трекеры и настройки сервера, чтобы она ожила.
+	mux.HandleFunc("/api/boost", c.apiBoost)
+	// Озвучка сериалов: выбор человека и известные студии.
+	mux.HandleFunc("/api/dubs", c.apiDubs)
 	mux.HandleFunc("/api/kinozal/add", c.apiKinozalAdd)
 	mux.HandleFunc("/api/kinozal/mirrors", c.apiKinozalMirrors)
 	mux.HandleFunc("/api/userdata", c.apiUserData)
@@ -243,6 +248,7 @@ func main() {
 	// рядом с программой.
 	logMsg("  Кэш: %s", cur.CacheFolder)
 	logMsg("  Постоянные данные: %s", cur.DataFolder)
+	logMsg("  Временные файлы TorrServer и плееров: %s", childTempPath())
 	logMsg("  =============================================")
 	logMsg("")
 	// Папки проверяются сразу при запуске, а не только по запросу интерфейса.
@@ -257,6 +263,13 @@ func main() {
 	) {
 		logMsg("  ВНИМАНИЕ: %s", msg)
 	}
+	// Залежавшееся во временной папке дочерних программ убирается в фоне:
+	// запуск не ждёт обхода чужих файлов.
+	go func() {
+		if n := cleanChildTemp(childTempPath(), childTempMaxAge, time.Now()); n > 0 {
+			logMsg("  Временные файлы: убрано залежавшихся записей — %d", n)
+		}
+	}()
 
 	if *flagOpen {
 		go func() {

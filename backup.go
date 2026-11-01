@@ -30,7 +30,9 @@ import (
 // subscriptions.json добавлен вместе с подписками: список набирается месяцами и
 // восстановить его нечем, а архив без него на чужой машине оставил бы подписки
 // пустыми без всякого объяснения.
-var backupFiles = []string{"torrclient.json", "userdata.json", "viewed.json", "subscriptions.json"}
+//
+// dubs.json — выбранные озвучки сериалов: набираются так же долго.
+var backupFiles = []string{"torrclient.json", "userdata.json", "viewed.json", "subscriptions.json", "dubs.json"}
 
 // backupSecrets — поля настроек, которых в архиве быть не должно.
 //
@@ -229,6 +231,7 @@ var restoreNames = map[string]string{
 	"userdata.json":      "избранное и закладки",
 	"viewed.json":        "отметки просмотра",
 	"subscriptions.json": "подписки на сериалы",
+	"dubs.json":          "озвучки сериалов",
 }
 
 // validateRestore разбирает файлы архива до первой записи.
@@ -385,6 +388,11 @@ func (c *Comp) reloadState() {
 	}
 	loadUserDataStore()
 	viewedMarks.load()
+	// Подписки и озвучки тоже перечитываются: прежде подписки оставались в
+	// памяти прежними, и ближайшая проверка (раз в полчаса) записывала их
+	// поверх только что восстановленного файла.
+	loadSubs()
+	loadDubs()
 	// Профиль мог смениться: сторож раздач соберёт новый список сам, а вот
 	// открытым окнам стоит сказать сразу.
 	events.broadcast("state", map[string]any{"reloaded": true})

@@ -140,6 +140,10 @@ func startIndexerApp(a indexerApp) string {
 	if exe == "" {
 		return a.Name + " не найден на диске"
 	}
+	// TEMP здесь не переводится в папку кэша, как у TorrServer и плееров:
+	// Jackett и Prowlarr живут дольше демона, обновляются через свою временную
+	// папку и держат данные в C:\ProgramData — перенос TEMP диск C не освободил
+	// бы, а чистка при запуске демона задела бы файлы работающей программы.
 	cmd := exec.Command(exe)
 	cmd.Dir = filepath.Dir(exe)
 	if err := cmd.Start(); err != nil {

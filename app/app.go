@@ -491,6 +491,8 @@ func (a *App) startTorrServer() (restartOutcome, string) {
 	cmd := exec.Command(path)
 	cmd.Dir = filepath.Dir(path)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	// Временные файлы — в папку кэша, а не в системный %TEMP% (childtemp.go).
+	cmd.Env = withTempEnv(os.Environ(), tsTempDir())
 	if err := cmd.Start(); err != nil {
 		return restartFailed, "запуск: " + err.Error()
 	}

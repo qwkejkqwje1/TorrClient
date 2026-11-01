@@ -61,6 +61,7 @@ function prepOverlay(title) {
     <div class="prep-bar"><i data-bar></i></div>
     <div class="prep-stats">${raw(PREP_STAT_SPANS.map(k => '<span data-st="' + k + '">—</span>').join(''))}</div>
     <div class="prep-hint" data-hint>Плеер откроется сам, когда появятся файлы раздачи.</div>
+    <div class="prep-health hidden" data-health></div>
     <div class="btn-group"><button data-cancel>Отмена</button></div>
   </div>`;
   document.body.appendChild(ov);
@@ -78,6 +79,7 @@ function prepOverlay(title) {
       if (stat <= 1 && seeds === 0) el('[data-hint]').textContent = 'Сервер ищет раздающих. Если сидов нет, показ не начнётся — можно попробовать другую раздачу.';
     },
     hint(text) { el('[data-hint]').textContent = text; },
+    health(h) { paintHealthBox(ov.querySelector('.modal'), el('[data-health]'), h); },
     fail(text) { el('[data-stage]').textContent = text; ov.querySelector('.spin').classList.add('stop'); },
     close(ok) { api.cancelled = true; warpEnd(!!ok); ov.remove(); },
   };
@@ -98,6 +100,7 @@ async function waitForFiles(t, waitMs) {
   // Свежую раздачу сервер добавляет сам, но уже известную надо разбудить.
   await torrentAction('add', { link: hash, save_to_db: true }).catch(() => {});
   await torrentAction('start', { hash }).catch(() => {});
+  const hw = healthTracker();
   try {
     while (!ov.cancelled && Date.now() < deadline) {
       const st = await statTorrent(hash).catch(() => null);
@@ -105,6 +108,11 @@ async function waitForFiles(t, waitMs) {
       if (st && typeof st === 'object') {
         ov.update(st);
         if (Array.isArray(st.file_stats) && st.file_stats.length) return rememberStat(hash, st);
+        // Плеер ещё не открыт — здесь можно и трекеры добавить, и сервер
+        // настроить: перезапуск торрент-клиента никому не помешает.
+        const h = hw.feed(st);
+        ov.health(h);
+        boostStep(t, h, true, msg => { if (!ov.cancelled) ov.hint(msg); });
       }
       await sleep(1000);
     }
@@ -129,6 +137,80 @@ async function warnIfNoSeeds(t) {
   if (seeds === 0 && peers === 0) toast('Раздающих пока нет — загрузка может не начаться', true);
 }
 
+/* ---------- слабые раздачи: распознать и усилить ----------
+   Раздача «плохая», если пиров нет дольше 12 секунд или данные не идут
+   20 секунд (liveHealth). Тогда внизу окна ожидания и панели загорается
+   красная полоса с причиной, и раздача усиливается:
+   1) сразу — ей добавляются публичные трекеры; показ это не прерывает;
+   2) если и через 25 секунд пиров нет — сервер настраивается для слабых
+      раздач: DHT, PEX, uTP, ретрекеры, больше соединений и кэша. TorrServer
+      при этом перезапускает торрент-клиент, поэтому само это делается только
+      пока плеер не открыт и через сервер больше ничего не играет; во время
+      показа — кнопкой «Усилить», а плеер затем открывается заново.
+   Выключается в Настройках: «Автоусиление слабых раздач». */
+const AUTOBOOST_KEY = 'tc_autoboost';
+function autoBoostOn() { return localStorage.getItem(AUTOBOOST_KEY) !== '0'; }
+const boostMemo = new Map();
+function boostMemoOf(hash) {
+  let m = boostMemo.get(hash);
+  if (!m) { m = { trackersAt: 0, tunedAt: 0, busy: false }; boostMemo.set(hash, m); }
+  return m;
+}
+function boostRequest(t, settings) {
+  return api('/api/boost', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ hash: t.hash, magnet: t.magnet || '', settings: !!settings }) });
+}
+// streamsBusy — играет ли через сервер что-то ещё: смена настроек TorrServer
+// оборвала бы и это.
+function streamsBusy(hash) {
+  if ((state.now || []).some(x => x && x.hash && x.hash !== hash)) return true;
+  try { if (typeof mu === 'object' && mu && mu.kind !== 'radio' && mu.audio && mu.audio.src && !mu.audio.paused) return true; } catch {}
+  return false;
+}
+function boostSummary(j, settings) {
+  const bits = [];
+  if (j && j.trackers) bits.push('добавлено трекеров: ' + j.trackers);
+  if (j && j.changes && j.changes.length) bits.push('сервер настроен: ' + j.changes.join('; '));
+  else if (settings) bits.push('настройки сервера уже подходят — раздаче не хватает раздающих');
+  return bits.join(' · ') || 'трекеры уже на месте';
+}
+/* healthTracker следит, идут ли данные: liveHealth нужен срок без движения. */
+function healthTracker() {
+  const started = Date.now();
+  let last = 0, moved = Date.now();
+  return {
+    feed(st) {
+      const f = prepFigures(st, started);
+      const prog = (f.preBytes || 0) + (f.loaded || 0);
+      if (prog > last) { last = prog; moved = Date.now(); }
+      return liveHealth({ age: Date.now() - started, stall: Date.now() - moved, seeds: f.seeds, peers: f.active, all: f.all, sp: f.sp });
+    },
+  };
+}
+/* paintHealthBox — красная (или жёлтая) полоса внизу окна и причина словами. */
+function paintHealthBox(box, line, h) {
+  const lv = h && (h.level === 'bad' || h.level === 'weak') ? h.level : '';
+  if (box) { box.classList.toggle('h-bad', lv === 'bad'); box.classList.toggle('h-weak', lv === 'weak'); }
+  if (line) { line.classList.toggle('hidden', !lv); line.textContent = lv ? (lv === 'bad' ? 'Слабая раздача: ' : 'Медленно: ') + h.reason : ''; }
+}
+/* boostStep — очередной шаг автоусиления; say — куда сказать, что сделано,
+   tune — можно ли сейчас менять настройки сервера. */
+async function boostStep(t, h, tune, say) {
+  if (!autoBoostOn() || !h || h.level !== 'bad' || !t || !t.hash) return null;
+  const m = boostMemoOf(t.hash);
+  if (m.busy) return null;
+  let settings;
+  if (!m.trackersAt) settings = false;
+  else if (tune && !m.tunedAt && Date.now() - m.trackersAt >= 25000 && !streamsBusy(t.hash)) settings = true;
+  else return null;
+  m.busy = true;
+  try {
+    const j = await boostRequest(t, settings);
+    say((settings ? 'Пиров всё нет — ' : 'Слабая раздача, усиливаю: ') + boostSummary(j, settings), j);
+    return j;
+  } catch (e) { say('Усилить раздачу не удалось: ' + e.message); return null; }
+  finally { if (settings) m.tunedAt = Date.now(); else m.trackersAt = Date.now(); m.busy = false; }
+}
+
 /* ---------- ход подгрузки во время показа ---------- */
 
 /* Панель в углу: пока данных мало, плеер показывает «буферизацию», и без
@@ -148,10 +230,32 @@ function progressPanel(t, f, next) {
     <div class="prep-bar"><i data-bar></i></div>
     <div class="prep-stats"><span data-st="stage">—</span>${raw(PREP_STAT_SPANS.map(k => '<span data-st="' + k + '">—</span>').join(''))}</div>
     <div class="prep-hint" data-hint></div>
+    <div class="prep-health hidden" data-health></div>
+    <div class="dl-boost hidden" data-boostbox>
+      <button data-boost title="Добавить раздаче публичные трекеры и настроить сервер для слабых раздач (DHT, PEX, uTP, соединения, кэш). Сервер при этом перезапустит торрент-клиент — плеер, возможно, придётся открыть заново">⚡ Усилить</button>
+      <button class="hidden" data-reopen title="Открыть эту серию в плеере заново">↻ Открыть плеер заново</button>
+    </div>
     <div class="prep-next hidden" data-nextbox></div>`;
   document.body.appendChild(ov);
   const el = s => ov.querySelector(s);
   el('[data-send]').addEventListener('click', () => sendToDevice(t, f));
+  const hw = healthTracker();
+  const say = msg => { const x = el('[data-hint]'); if (x) { x.textContent = msg; x.dataset.boost = String(Date.now()); } };
+  el('[data-reopen]').addEventListener('click', () => { panel.stop(); playSelected(t, f); });
+  el('[data-boost]').addEventListener('click', async () => {
+    const b = el('[data-boost]'); if (!b || b.disabled) return;
+    b.disabled = true; b.textContent = 'Усиливаю…';
+    // Во время другого показа настройки сервера не трогаются: перезапуск
+    // торрент-клиента оборвал бы и его.
+    const tune = !streamsBusy(t.hash);
+    try {
+      const j = await boostRequest(t, tune);
+      const m = boostMemoOf(t.hash); m.trackersAt = Date.now(); if (tune) m.tunedAt = Date.now();
+      say(boostSummary(j, tune) + (tune ? '' : ' · настройки сервера не тронуты: идёт другой показ'));
+      if (j && j.restarted) { const r = el('[data-reopen]'); if (r) r.classList.remove('hidden'); toast('Сервер перезапустил торрент-клиент — если плеер остановился, откройте его заново'); }
+    } catch (e) { say('Усилить не удалось: ' + e.message); }
+    finally { if (!stopped) { b.disabled = false; b.textContent = '⚡ Усилить'; } }
+  });
   const started = Date.now();
   let stopped = false;
   let announced = false;
@@ -173,7 +277,8 @@ function progressPanel(t, f, next) {
       // скорость скачет, а «загружено» относится ко всей раздаче. Поэтому они
       // убираются, и опрос сервера прекращается — просмотру ничего не мешает.
       clearInterval(timer);
-      ['.prep-bar', '.prep-stats', '[data-hint]'].forEach(s => { const x = el(s); if (x) x.remove(); });
+      ['.prep-bar', '.prep-stats', '[data-hint]', '[data-health]', '[data-boostbox]'].forEach(s => { const x = el(s); if (x) x.remove(); });
+      ov.classList.remove('h-bad', 'h-weak');
       const sp = ov.querySelector('.spin'); if (sp) sp.remove();
       el('[data-sub]').textContent = 'Показ идёт · ' + el('[data-sub]').textContent;
       ov.classList.add('done');
@@ -238,14 +343,24 @@ function progressPanel(t, f, next) {
       || (stat === 3 && sawPreload)
       || (stat === 3 && age > 15000 && (fig.loaded > 0 || fig.sp > 0))) { panel.ready(); return; }
     if (fig.preBytes > lastBytes || fig.loaded > lastLoaded) { lastBytes = fig.preBytes; lastLoaded = fig.loaded; lastMove = Date.now(); }
-    if (seeds === 0 && peers === 0) {
-      el('[data-hint]').textContent = 'Раздающих нет: показ не начнётся, пока не появятся сиды. Попробуйте другую раздачу.';
+    // Здоровье раздачи: красная полоса внизу панели и кнопка «Усилить».
+    const h = hw.feed(st);
+    paintHealthBox(ov, el('[data-health]'), h);
+    { const bb = el('[data-boostbox]'); if (bb) bb.classList.toggle('hidden', !(h.level === 'bad' || h.level === 'weak') && el('[data-reopen]').classList.contains('hidden')); }
+    // Само — только трекеры: плеер уже открыт, перезапуск клиента его оборвёт.
+    boostStep(t, h, false, say);
+    // Сообщение об усилении держится 8 секунд, потом — обычная подсказка.
+    const hintEl = el('[data-hint]');
+    const boostMsg = hintEl && hintEl.dataset.boost && Date.now() - Number(hintEl.dataset.boost) < 8000;
+    if (boostMsg) { /* оставить */ }
+    else if (seeds === 0 && peers === 0) {
+      hintEl.textContent = 'Раздающих нет: показ не начнётся, пока не появятся сиды. Попробуйте «Усилить» или другую раздачу.';
     } else if (stat <= 1) {
-      el('[data-hint]').textContent = 'Сервер ищет раздающих...';
+      hintEl.textContent = 'Сервер ищет раздающих...';
     } else if (fig.pre > 0) {
-      el('[data-hint]').textContent = 'Набирается буфер: показ начнётся, когда он заполнится.';
+      hintEl.textContent = 'Набирается буфер: показ начнётся, когда он заполнится.';
     } else {
-      el('[data-hint]').textContent = 'Плеер открыт и ждёт данных.';
+      hintEl.textContent = 'Плеер открыт и ждёт данных.';
     }
     // Долгое ожидание без движения не должно висеть вечно; пока буфер
     // растёт, панель остаётся.
@@ -775,6 +890,11 @@ async function launchPlayer(key, url, title, extra) {
   if (extra && extra.hash) {
     q += '&hash=' + encodeURIComponent(extra.hash);
     if (extra.index) q += '&index=' + encodeURIComponent(extra.index);
+    // Выбранная озвучка сериала: демон найдёт её дорожку в файле, и VLC или
+    // mpv откроются сразу с ней, а не с первой дорожкой файла.
+    await loadDubPrefs().catch(() => {});
+    const dub = extra.dub != null ? extra.dub : dubFor(title);
+    if (dub) q += '&dub=' + encodeURIComponent(dub);
   }
   const r = await fetch('/api/player/launch?' + q, { method: 'POST' });
   let j = null;
@@ -782,6 +902,8 @@ async function launchPlayer(key, url, title, extra) {
   if (j && j.ok) {
     if (j.url_mode === 'playlist') toast('Плееру передан список серий' + (j.resume ? ' — продолжение с места остановки' : ''));
     else if (!j.watching) toast('Плеер не сообщает позицию — отметку придётся ставить вручную');
+    const d = j.dub;
+    if (d && d.wanted) toast(d.applied ? 'Озвучка ' + d.wanted + ': включена дорожка ' + (d.label ? '«' + d.label + '»' : '№' + (d.track + 1)) : 'Озвучка ' + d.wanted + ': ' + (d.why || 'дорожка не выбрана'));
     return j;
   }
   toast('Плеер не найден или не запустился', true);

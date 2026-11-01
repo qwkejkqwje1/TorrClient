@@ -175,8 +175,47 @@ func (c *Comp) apiDownload(w http.ResponseWriter, r *http.Request) {
 	case "clean":
 		jj(w, map[string]any{"ok": true, "removed": c.dl.clean()})
 		return
+	case "reveal":
+		// «Открыть папку»: прежде интерфейс открывал file:///…, а браузер и
+		// окно программы такие адреса со страницы http:// не открывают —
+		// кнопка молчала. Папку открывает демон; путь берётся из задачи, а не
+		// из запроса, и только для запроса с этого компьютера.
+		if isRemoteRequest(r) {
+			writeJSONError(w, http.StatusForbidden, "папка открывается только на компьютере с TorrClient")
+			return
+		}
+		dir, err := c.dl.folderOf(r.URL.Query().Get("id"))
+		if err != nil {
+			writeJSONError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		revealFolder(dir)
+		jj(w, map[string]any{"ok": true, "dir": dir})
+		return
 	}
 	http.NotFound(w, r)
+}
+
+// revealFolder открывает папку в проводнике (подменяется в тестах).
+var revealFolder = platformOpenURL
+
+// folderOf — папка готового файла задачи. Файла уже нет — открывать нечего.
+func (d *DLManager) folderOf(id string) (string, error) {
+	d.mu.Lock()
+	job := d.jobs[id]
+	path := ""
+	if job != nil {
+		path = job.Path
+	}
+	d.mu.Unlock()
+	if job == nil || path == "" {
+		return "", fmt.Errorf("задача не найдена")
+	}
+	dir := filepath.Dir(path)
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		return "", fmt.Errorf("папки %s больше нет", dir)
+	}
+	return dir, nil
 }
 
 func sanitizeName(s string) string {

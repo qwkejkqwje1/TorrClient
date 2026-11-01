@@ -19,7 +19,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -234,7 +233,7 @@ func (u *tsUpdater) install(prof *Profile, path string, asset relAsset) {
 	}
 	// Сторож приложения поднимает сервер сам; без него — запускаем сами.
 	if !waitEcho(prof, 12*time.Second) {
-		cmd := exec.Command(path)
+		cmd := childCommand(path)
 		cmd.Dir = filepath.Dir(path)
 		detachCmd(cmd)
 		if err := cmd.Start(); err != nil {

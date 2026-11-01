@@ -52,11 +52,16 @@ const LS = { prof: 'tc_profile', view: 'tc_view', last: 'tc_lastadd', order: 'tc
 
 /* ---------- helpers ---------- */
 function toast(msg, isErr) {
+  const box = $('#toast');
+  // То же сообщение, пока оно на экране, не встаёт стопкой — только продлевается
+  // (ТОП, открытый дважды подряд, давал два одинаковых уведомления).
+  const same = [...box.children].find(x => x.textContent === msg && !x.classList.contains('undo'));
+  if (same) { clearTimeout(same._tm); same._tm = setTimeout(() => same.remove(), 4000); return; }
   const el = document.createElement('div');
   if (isErr) el.className = 'err';
   el.textContent = msg;
-  $('#toast').appendChild(el);
-  setTimeout(() => el.remove(), 4000);
+  box.appendChild(el);
+  el._tm = setTimeout(() => el.remove(), 4000);
 }
 /* toastUndo — уведомление с кнопкой «Вернуть» вместо окна подтверждения.
    Действие уже выполнено (или отложено): пока уведомление на экране, его можно
@@ -103,6 +108,8 @@ const THEME_LIST = [
   { id: 'neon', name: 'Кибер-неон', tone: 'dark', sw: ['#0d0221', '#22094a', '#ff2bd6', '#00f0ff'] },
   { id: 'sakura', name: 'Японский сад', tone: 'light', sw: ['#f6f0e4', '#fbf7ef', '#c2456e', '#5d8a4a'] },
   { id: 'sea', name: 'Девятый вал', tone: 'dark', sw: ['#06131f', '#122b40', '#f2c14e', '#5fc9b5'] },
+  // Космос: туманности, звёзды в три слоя, комета и планета с кольцами (78-fx.js).
+  { id: 'space', name: 'Космос', tone: 'dark', sw: ['#05060f', '#141a36', '#8b7bff', '#56e0b4'] },
 ];
 const THEMES = THEME_LIST.map(t => t.id);
 const THEME_NAMES = Object.fromEntries(THEME_LIST.map(t => [t.id, t.name.toLowerCase()]));
@@ -283,6 +290,18 @@ function savedPref(key, ok, def) {
 function savePref(key, v) { try { localStorage.setItem(key, String(v == null ? '' : v)); } catch {} }
 
 const WHATSNEW = [
+  ['2.6.1', [
+    '🧹 Диск C: не засоряется: временные файлы TorrServer и плееров теперь в папке кэша (подпапка tc-temp), а не в системном %TEMP%; залежавшееся дольше суток удаляется при запуске',
+  ]],
+  ['2.6.0', [
+    '🪐 Новая тема «Космос»: туманности, звёзды в три слоя, комета и планета с кольцами; анимация запуска «Солнечная система». Заставка при запуске — планеты на орбитах (выключается в Настройках → Оформление)',
+    '🔴 Слабые раздачи видно сразу: красная полоска внизу постера — не запустится (нет сидов, подозрительный размер), жёлтая — будет тормозить. В окне ожидания и панели подгрузки — причина и «⚡ Усилить»: публичные трекеры раздаче и настройка сервера под слабые раздачи; по умолчанию это делается само',
+    '🎙 Озвучка сериала: в карточке выбирается студия (LostFilm, HDRezka, AniLibria…) — раздачи фильтруются, выбор запоминается, VLC и mpv сразу включают нужную дорожку. Подписка ждёт серию именно в этой озвучке',
+    '📈 «Загрузки»: график скорости за две минуты, раздачи по состоянию (качаются, ждут, медленно, стоят), мини-график у каждой раздачи, «Оптимизировать» и рабочая «Открыть папку»',
+    '🔔 Уведомления о новых сериях: больше нет пачки оповещений о старых сериях — номер серии не откатывается назад, «01x01-10» читается правильно, повторы отсекаются',
+    '🏠 Главная догружается сама: пустые ряды повторяются, а не запоминаются на полчаса; библиотека переспрашивается и на Главной; запуск ждёт демон до ~18 секунд',
+    '🔥 ТОП-24 не зависит от rutor: если rutor недоступен — Кинозал и индексаторы. «Сразу карточка» работает и в ТОП-24',
+  ]],
   ['2.5.3', ['🖥 «Вместе»: показ экрана в 2K (1440p, 60 к/с) и 4K (эксперимент) — для быстрого интернета; сжимает видеокарта']],
   ['2.5.2', ['🖥 Показ экрана в «Вместе» стал чётче: до 1080p и 6–12 Мбит/с вместо качества видеозвонка, выбор «Экономно / Хорошо / Максимум»', '🔊 Звук фильма при показе экрана — стерео до 256 кбит/с, без «телефонной» обработки']],
   ['2.5.1', ['👥 «Смотрим вместе»: исправлено соединение — голос и показ экрана теперь доходят (раньше часто работал только чат)', 'Если прямой связи нет, в чате видно почему; TURN ведущего передаётся другу вместе со ссылкой', 'Обновления проверяются раз в час']],
@@ -374,9 +393,51 @@ function streamBase(fname) { return fname ? `/stream/${encodeURIComponent(fname)
 /* ---------- boot ---------- */
 // Адрес при открытии (до того, как его перепишет навигация): ссылки вида #join=КОД.
 const BOOT_HASH = location.hash || '';
+/* Заставка (web/index.html, 03-splash.css) уходит после первой отрисовки.
+   В первый запуск за сессию она держится хотя бы 1,2 с от открытия страницы,
+   чтобы не мигать; при перезагрузке — ровно столько, сколько идёт загрузка. */
+function splashSay(t) { const s = document.getElementById('splashStatus'); if (s) s.textContent = t; }
+function splashHide() {
+  const s = document.getElementById('splash');
+  if (!s) return;
+  let seen = false;
+  try { seen = sessionStorage.getItem('tc_splash_seen') === '1'; sessionStorage.setItem('tc_splash_seen', '1'); } catch {}
+  const wait = seen ? 0 : Math.max(0, 1200 - performance.now());
+  // Узел не удаляется, а прячется: «Показать» в Настройках включает его снова.
+  setTimeout(() => { s.classList.add('out'); setTimeout(() => { if (s.classList.contains('out')) s.hidden = true; }, 650); }, wait);
+}
+function splashPreview() {
+  const s = document.getElementById('splash');
+  if (!s) return;
+  splashSay('Так выглядит запуск — нажмите, чтобы закрыть');
+  s.hidden = false; s.classList.add('out'); void s.offsetWidth; s.classList.remove('out');
+  const close = () => { s.removeEventListener('click', close); clearTimeout(tm); s.classList.add('out'); setTimeout(() => { if (s.classList.contains('out')) s.hidden = true; }, 650); };
+  const tm = setTimeout(close, 6000);
+  s.addEventListener('click', close);
+}
+function splashFail(msg) {
+  const s = document.getElementById('splash');
+  if (!s || s.hidden) { toast(msg, true); return; }
+  s.classList.add('fail'); splashSay(msg);
+  if (!s.querySelector('.sp-retry')) {
+    const b = document.createElement('button'); b.className = 'primary sp-retry'; b.textContent = 'Повторить';
+    b.addEventListener('click', () => location.reload());
+    s.appendChild(b);
+  }
+}
 (async function boot() {
-  try { state.hello = await api('/api/hello'); }
-  catch (e) { toast('Не удалось подключиться к демону: ' + e.message, true); return; }
+  /* Демон мог ещё подниматься (окно открылось раньше, автозапуск, перезапуск
+     после обновления): первое «не отвечает» — не повод сдаваться. Восемь
+     попыток с растущей паузой — около 18 секунд. */
+  for (let i = 1; ; i++) {
+    try { state.hello = await api('/api/hello'); break; }
+    catch (e) {
+      if (i >= 8) { splashFail('Не удалось подключиться к демону: ' + e.message + '. Проверьте, что TorrClient запущен.'); return; }
+      splashSay('Жду ответа TorrClient… попытка ' + (i + 1) + ' из 8');
+      await new Promise(r => setTimeout(r, Math.min(4000, 400 * 2 ** (i - 1))));
+    }
+  }
+  splashSay('Загружаю библиотеку…');
   await loadUserData();
   state.profiles = state.hello.profiles || [];
   paintVersion();
@@ -395,7 +456,8 @@ const BOOT_HASH = location.hash || '';
   else { state.view = startView(); state.params = null; try { history.replaceState({ v: state.view, p: null }, '', '#/' + state.view); } catch {} }
   markNav();
   $$('#nav [data-view]').forEach(b => b.classList.toggle('is-start', b.dataset.view === (localStorage.getItem(START_KEY) || 'home')));
-  route();
+  // Ошибка отрисовки не должна оставить заставку висеть поверх окна.
+  try { route(); } finally { splashHide(); }
   pollDownloads();
   /* Живая лента вместо опроса: демон сам сообщает об изменениях. Опрос оставлен
      запасным путём — для браузеров без EventSource. */
@@ -818,6 +880,16 @@ function hookEvents() {
     try { list = JSON.parse(e.data); } catch (err) { return; }
     if (!Array.isArray(list)) return;
     if ($('#dlTorrents')) { paintTorrentRows(list); paintCacheCard(list); }
+    // TorrServer поднялся, а библиотека ещё помнит ошибку — перечитать сразу,
+    // не дожидаясь очередного повтора.
+    if (state.libError && !libRetry.busy) {
+      libRetry.busy = true;
+      loadLibrary(false).then(() => {
+        if (state.libError) return;
+        applyStoredMeta();
+        if (state.view === 'library') paintLibrary(); else if (state.view === 'home') paintHome();
+      }).catch(() => {}).finally(() => { libRetry.busy = false; });
+    }
   });
   eventsSrc.addEventListener('state', () => {
     loadUserData().then(() => { if (state.view === 'library') paintLibrary(); else if (state.view === 'home') paintHome(); }).catch(() => {});
@@ -1248,10 +1320,15 @@ async function renderHome(root) {
   if (!(state.lib || []).length) jobs.push(loadLibrary(false).then(() => applyStoredMeta()).catch(() => {}));
   else jobs.push(loadPositions().catch(() => {}));
   jobs.push(loadSubs().catch(() => {}));
-  await Promise.all(jobs);
+  // Ряды TMDB и трекеров от библиотеки не зависят: они грузятся сразу, а не
+  // ждут TorrServer, который после запуска может подниматься десятки секунд.
+  loadHomeFeeds();
+  const all = Promise.all(jobs);
+  await Promise.race([all, sleep(6000)]);
   if (state.view !== 'home') return;
   paintHome();
-  loadHomeFeeds();
+  // Библиотека ответила позже — дорисовать, когда придёт.
+  all.then(() => { if (state.view === 'home') paintHome(); });
 }
 
 /* homeGo — подборки из шапки Главной открываются в Поиске, как и прежде. */
@@ -1322,9 +1399,16 @@ function feedQueries(def) {
   const kinds = def.kind === 'movie' ? ['movie'] : def.kind === 'tv' ? ['tv'] : ['movie', 'tv'];
   return kinds.map(k => [k, f[1], def.feed === 'genre' ? String(def.genre || '') : '', def.origin || 'any']);
 }
+/* Пустой или неудачный ответ не запоминается на полчаса. Прежде он
+   запоминался: сразу после запуска (сеть или демон ещё не готовы, TMDB не
+   ответил) ряд оставался пустым до перезагрузки окна — «Главная загрузилась
+   не до конца». Теперь такой ряд переспрашивается сам: через 4 с, 8 с, 16 с…
+   до двух минут, пока открыта Главная. */
+const FEED_RETRY_MAX = 120000;
+function feedFresh(st) { return !!(st.items && st.items.length && Date.now() - st.at < FEED_TTL); }
 async function loadFeed(def) {
-  const st = homeState.feeds[def.id] || (homeState.feeds[def.id] = { items: null, at: 0, err: '', busy: false });
-  if (st.busy || (st.items && Date.now() - st.at < FEED_TTL)) return;
+  const st = homeState.feeds[def.id] || (homeState.feeds[def.id] = { items: null, at: 0, err: '', busy: false, fails: 0, retry: 0 });
+  if (st.busy || feedFresh(st)) return;
   st.busy = true;
   try {
     if (def.source === 'tracker' || def.source === 'search') st.items = await loadTrackerFeed(def);
@@ -1343,6 +1427,15 @@ async function loadFeed(def) {
     st.at = Date.now();
   } catch (e) { st.err = e.message; st.items = st.items || []; }
   finally { st.busy = false; }
+  if (st.items && st.items.length) { st.fails = 0; return; }
+  // Пусто: ещё раз — позже и сам. Ключ TMDB не задан — ждать нечего.
+  if (st.retry || (st.err && metaErrText(st.err))) return;
+  const delay = Math.min(FEED_RETRY_MAX, 4000 * Math.pow(2, st.fails++));
+  st.retry = setTimeout(() => {
+    st.retry = 0;
+    if (state.view !== 'home' || document.hidden) return;
+    loadFeed(def).then(() => { if (state.view === 'home') paintFeed(def); });
+  }, delay);
 }
 // Раздачи с трекера: ТОП раздела (свежее, по сидам) или поиск по запросу.
 async function loadTrackerFeed(def) {
@@ -1377,6 +1470,15 @@ function loadHomeFeeds() {
     loadFeed(def).then(() => { if (state.view === 'home') paintFeed(def); });
   });
 }
+// Сеть вернулась или окно снова на экране — пустые ряды спрашиваются заново.
+function retryEmptyFeeds() {
+  if (state.view !== 'home') return;
+  Object.values(homeState.feeds).forEach(st => { if (!(st.items && st.items.length)) { st.fails = 0; if (st.retry) { clearTimeout(st.retry); st.retry = 0; } } });
+  loadHomeFeeds();
+  if (state.libError) loadLibrary(false).then(() => { applyStoredMeta(); paintHome(); }).catch(() => {});
+}
+window.addEventListener('online', retryEmptyFeeds);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) retryEmptyFeeds(); });
 function relMini(r, i, feed) {
   const c = r._c || cleanSearchTitle(r.title || r.name || '');
   const q = rateRelease(r);
@@ -1776,7 +1878,19 @@ async function loadLibrary(paint) {
     if (!Array.isArray(state.lib)) state.lib = [];
     if (!libRetry.timer) {
       const delay = Math.min(30000, 1500 * Math.pow(2, libRetry.n++));
-      libRetry.timer = setTimeout(() => { libRetry.timer = 0; if (state.view === 'library') refreshLibrary(); }, delay);
+      // Повтор — на любой странице, а не только в Библиотеке: на Главной
+      // «Продолжить» и «Недавно добавлено» прежде оставались пустыми, пока
+      // окно не обновят руками.
+      libRetry.timer = setTimeout(() => {
+        libRetry.timer = 0;
+        if (state.view === 'library') { refreshLibrary(); return; }
+        loadLibrary(false).then(() => {
+          if (state.libError) return;
+          applyStoredMeta();
+          if (state.view === 'home') paintHome();
+          else if (state.view === 'series' && typeof paintSeriesBody === 'function') paintSeriesBody();
+        }).catch(() => {});
+      }, delay);
     }
   }
   await loadPositions();
@@ -2288,6 +2402,62 @@ function playVerdict(j) {
       ? 'В окне программы может не играть: ' + problems.join('; ') + '. Откройте во внешнем плеере.'
       : 'Кодеки подходят для воспроизведения в окне программы.',
   };
+}
+// Озвучки сериалов: тот же список студий, что у демона (dubs.go). Граница
+// слова — любой знак, не буква и не цифра: \b в JS не знает кириллицы.
+const DUB_STUDIOS = [
+  ['LostFilm', 'lost\\s*film|лостфильм'], ['HDrezka Studio', 'hd\\s*rezka(?:\\s*studio)?|rezka|резка'],
+  ['TVShows', 'tv\\s*shows|тв\\s*шоус'], ['NewStudio', 'new\\s*studio'], ['AlexFilm', 'alex\\s*film'],
+  ['Jaskier', 'jaskier|яскьер'], ['BaibaKo', 'baibako'], ['Кубик в Кубе', 'кубик\\s*в\\s*кубе|kubik\\s*v\\s*kube|kubik3'],
+  ['Кураж-Бамбей', 'кураж[\\s-]*бамбей|kurazh[\\s-]*bambey'], ['NovaMedia', 'nova\\s*media'], ['Amedia', 'amedia'],
+  ['Red Head Sound', 'red\\s*head\\s*sound'], ['Пифагор', 'пифагор|pifagor'], ['SDI Media', 'sdi\\s*media'],
+  ['Ozz', 'ozz(?:\\s*tv)?'], ['ColdFilm', 'cold\\s*film'], ['IdeaFilm', 'idea\\s*film'], ['GoLTFilm', 'golt\\s*film'],
+  ['Videofilm', 'videofilm|видеофильм'], ['Flarrow Films', 'flarrow\\s*films?'], ['Wink', 'wink'], ['Okko', 'okko'],
+  ['Кинопоиск', 'кинопоиск|kinopoisk'], ['Иви', 'ivi|иви'], ['AniLibria', 'ani\\s*libria|анилибрия'],
+  ['AniDUB', 'ani\\s*dub'], ['AniMedia', 'ani\\s*media'], ['SHIZA Project', 'shiza(?:\\s*project)?'],
+  ['Dream Cast', 'dream\\s*cast'], ['Studio Band', 'studio\\s*band'], ['Гоблин', 'гоблин|goblin|пучков'],
+  ['Дубляж', 'дубляж|дублированный|dub|д|дб'],
+].map(([name, alts]) => [name, new RegExp('(?:^|[^\\p{L}\\p{N}])(?:' + alts + ')(?:$|[^\\p{L}\\p{N}])', 'iu')]);
+function dubsOf(title) {
+  const t = String(title || '');
+  const out = [];
+  for (const [name, re] of DUB_STUDIOS) if (!out.includes(name) && re.test(t)) out.push(name);
+  return out;
+}
+// healthOf — выдержит ли раздача показ, по тому, что видно до запуска: сколько
+// раздающих и сколько на них приходится гигабайт. bad — скорее всего не
+// начнётся или будет стоять, weak — начнётся медленно, ok — порядок, '' —
+// судить не по чему (число сидов неизвестно, например в библиотеке).
+function healthOf(r) {
+  const out = { level: '', reasons: [] };
+  if (!r || r.seed == null || r.seed === '' || isNaN(Number(r.seed))) return out;
+  const t = String(r.title || r.name || '');
+  const seeds = Math.max(0, Number(r.seed));
+  const peers = Math.max(0, Number(r.peer) || 0);
+  const gb = (Number(r.size_bytes) || 0) / 1e9;
+  let level = 'ok';
+  const rank = { ok: 0, weak: 1, bad: 2 };
+  const note = (l, why) => { if (rank[l] > rank[level]) level = l; out.reasons.push(why); };
+  if (seeds === 0) note('bad', peers ? 'нет раздающих: ' + peers + ' качают, но целой копии ни у кого' : 'нет раздающих — показ не начнётся');
+  else if (seeds <= 2) note('weak', 'всего ' + seeds + (seeds === 1 ? ' раздающий' : ' раздающих') + ' — старт может занять минуты');
+  if (seeds > 0 && seeds <= 5 && gb >= 40) note('bad', 'огромная раздача (' + Math.round(gb) + ' ГБ) почти без раздающих — будет стоять');
+  else if (seeds > 2 && seeds <= 5 && gb >= 15) note('weak', Math.round(gb) + ' ГБ на ' + seeds + ' раздающих — возможна буферизация');
+  if (/(?:^|[^a-z])(cam-?rip|hdcam|telesync|hdts)(?:$|[^a-z])/i.test(t) && !/\b(web|bd|blu)/i.test(t)) note('weak', 'экранка — запись с экрана кинотеатра');
+  if (gb > 0 && gb < 0.15 && /\b(1080|2160|4k)/i.test(t)) note('bad', 'слишком мало для заявленного качества — похоже на подделку');
+  if (/\.(exe|scr|bat|msi|apk)(?:$|[^a-z])/i.test(t)) note('bad', 'в названии программа, а не видео — похоже на подделку');
+  out.level = level;
+  return out;
+}
+// liveHealth — состояние уже запущенной раздачи по цифрам TorrServer: age —
+// сколько идёт ожидание, stall — сколько нет новых данных (мс), sp — скорость.
+function liveHealth(f) {
+  if (!f) return { level: '', reason: '' };
+  const n = k => Math.max(0, Number(f[k]) || 0);
+  const age = n('age'), stall = n('stall'), seeds = n('seeds'), peers = n('peers'), all = n('all'), sp = n('sp');
+  if (!seeds && !peers && age >= 12000) return { level: 'bad', reason: all ? 'пиры известны (' + all + '), но ни один не отвечает' : 'ни одного пира: раздачу никто не раздаёт' };
+  if (stall >= 20000 && !sp) return { level: 'bad', reason: 'данные не идут уже ' + Math.round(stall / 1000) + ' с' };
+  if (age >= 10000 && sp > 0 && sp < 300 * 1024 && seeds <= 3) return { level: 'weak', reason: 'медленно: ' + Math.max(1, Math.round(sp / 1024)) + ' КБ/с от ' + seeds + (seeds === 1 ? ' раздающего' : ' раздающих') };
+  return { level: 'ok', reason: '' };
 }
 /* QUALITY-END */
 
@@ -3186,12 +3356,12 @@ async function renderSearch(root) {
         </select>
         <label class="check" title="Прятать из выдачи игры, софт и книги"><input type="checkbox" id="searchVid"> только видео</label>
         <label class="check" title="Новая выдача добавится к текущей, а не заменит её"><input type="checkbox" id="searchAppend"> добавить к текущим</label>
-        <label class="check" title="Нашёлся фильм или сериал с таким названием — сразу открыть его карточку с раздачами"><input type="checkbox" id="searchCard"> сразу карточка</label>
+        <label class="check" title="Нашёлся фильм или сериал с таким названием — сразу открыть его карточку с раздачами. В ТОПе клик по раздаче тоже открывает карточку; без галочки раздача из ТОПа запускается сразу"><input type="checkbox" id="searchCard"> сразу карточка</label>
       </div>
     </div>
     <div class="quick collections">
       <button id="top24Btn" class="top24btn">ТОП-24</button>
-      <button id="popBtn" class="top24btn pop" title="Раздачи выбранной категории за всё время, по числу сидов (rutor или индексаторы)">${raw(ico('film', 16))}Популярное</button>
+      <button id="popBtn" class="top24btn pop" title="Раздачи выбранной категории по числу сидов: rutor, а если он молчит — Кинозал и индексаторы">${raw(ico('film', 16))}Популярное</button>
       <button id="recBtn" title="Похожее на фильмы и сериалы из вашей библиотеки (нужен ключ TMDB)">${raw(ico('sparkles', 16))}Для вас</button>
       <span class="q-sep"></span>
       ${raw(CATS.filter(c => c.v).slice(0, 5).map(c => html`<button class="cat" data-cat="${c.v}">${c.label}</button>`).join(''))}
@@ -3224,7 +3394,7 @@ async function renderSearch(root) {
   $('#searchInput').addEventListener('input', e => { const c = $('#searchClear'); if (c) c.classList.toggle('hidden', !e.target.value); });
   $('#searchClear').addEventListener('mousedown', e => e.preventDefault());
   $('#searchClear').addEventListener('click', clearSearchQuery);
-  { const sc = $('#searchCard'); sc.checked = searchCardPref(); sc.addEventListener('change', () => savePref('tc_scard', sc.checked ? '1' : '0')); }
+  { const sc = $('#searchCard'); sc.checked = searchCardPref(); sc.addEventListener('change', () => { savePref('tc_scard', sc.checked ? '1' : '0'); paintResults($('#searchResults')); }); }
   paintSearchTitle();
   // Источник и категория запоминаются: после перезапуска поиск шёл снова по
   // rutor, и выбор «Все источники» приходилось делать каждый раз.
@@ -3393,11 +3563,12 @@ function videoOnlyOn() {
   const c = el ? el.value : '';
   return !(c === 'игры' || c === 'софт' || c === 'книги' || c === 'музыка');
 }
-async function onTopClick() {
-  let t = topSel();
-  if (!t.sec && (sd.provider === 'kinozal' || sd.provider === 'both')) {
-    t = { sec: 'kino', label: 'Кинозал → Фильмы' };
-  }
+/* Кнопка ТОП: без категории — ТОП суток со всех источников, с категорией —
+   ТОП раздела. Прежде здесь была ветка «источник Кинозал → его фильмы», но
+   она читала sd.provider у функции sd() и не срабатывала никогда; теперь
+   Кинозал и так входит в ТОП суток. */
+function onTopClick() {
+  const t = topSel();
   return t.sec ? fetchTopCat(t.sec, t.label) : fetchTop24();
 }
 
@@ -3487,7 +3658,12 @@ async function fetchTop24() {
   moreSources = {};
   state.top24Hash = resp.hash || '';
   button.disabled = false; updateTopBtnLabel();
-  if (resp.source === 'indexers' && !resp.rutor_off) toast('rutor не ответил — ТОП собран через индексаторы');
+  // Откуда собран ТОП, если не с rutor: иначе пропажа rutor выглядела бы как
+  // «ТОП стал другим».
+  const src = String(resp.source || '');
+  if (!/rutor/.test(src) && !resp.rutor_off) {
+    toast('rutor не ответил — ТОП собран ' + (src.includes('kinozal') && src.includes('indexers') ? 'с Кинозала и индексаторов' : src.includes('kinozal') ? 'с Кинозала' : 'через индексаторы'));
+  }
   paintResults(el);
 }
 async function fetchTopCat(sec, label) {
@@ -3517,6 +3693,7 @@ async function fetchTopCat(sec, label) {
   moreSources = {};
   state.top24Hash = '';
   button.disabled = false; updateTopBtnLabel();
+  if (resp.source === 'kinozal') toast('rutor не ответил — ТОП раздела собран с Кинозала (свежее за неделю)');
   paintResults(el);
 }
 /* parseSizeBytes понимает и «1.46 GB», и «37,85 ГБ». Кинозал пишет единицы
@@ -3538,10 +3715,14 @@ function parseSizeBytes(s) {
 function row2res(r, provider) {
   if (!r || !r.title) return null;
   const sizeBytes = parseSizeBytes(r.size) || 0;
+  // get и источник — для раздач Кинозала: у них нет магнита, и запуск идёт
+  // через скачивание .torrent. Без них «Смотреть» на такой раздаче из ТОПа
+  // отвечало «не удалось определить hash».
+  const kz = /kinozal|details\.php|get\.php/i.test(r.link || '') || /get\.php/i.test(r.get || '');
   return {
     title: r.title, size_bytes: sizeBytes, size: r.size || '',
-    seed: r.seed, peer: r.peer, link: r.link, hash: r.hash, magnet: r.magnet,
-    date: r.date, provider: provider || 'top24'
+    seed: r.seed, peer: r.peer, link: r.link, get: r.get || '', hash: r.hash, magnet: r.magnet,
+    date: r.date, provider: provider || 'top24', _p: kz ? 'kinozal' : undefined
   };
 }
 
@@ -4125,12 +4306,18 @@ function resultRow(r, ix) {
   if (r.seed != null) mb.push('⬆ ' + r.seed);
   if (r.peer != null) mb.push('👥 ' + r.peer);
   const rq = rateRelease(r);
+  const card = resultOpensCard(r);
+  // Полоска внизу плитки: красная — раздача, скорее всего, не запустится,
+  // жёлтая — запустится медленно. Причина — в подсказке.
+  const hl = healthOf(r);
+  const hbar = hl.level === 'bad' || hl.level === 'weak'
+    ? html`<span class="hbar h-${hl.level}" title="${(hl.level === 'bad' ? 'Слабая раздача: ' : 'Может тормозить: ') + hl.reasons.join('; ')}"></span>` : '';
   return html`
-  <div class="tile result" data-ix="${ix}">
+  <div class="tile result${hl.level === 'bad' ? ' is-dead' : ''}" data-ix="${ix}">
     <div class="result-poster">
       ${raw(PH_SVG.replace('class="ph"', 'class="ph ' + (r.poster ? 'hidden' : '') + '"'))}
       ${raw(r.poster ? html`<img src="${pimg(r.poster)}" loading="lazy" onerror="var p=this.parentElement;this.remove();p.querySelector('svg').classList.remove('hidden')">` : '')}
-      <button class="play-ov" data-sa="play" title="${r.provider === 'top24' || r.provider === 'topcat' ? 'Смотреть' : 'Открыть карточку фильма'}"><span class="tri"></span></button>
+      <button class="play-ov" data-sa="play" title="${card ? 'Открыть карточку фильма' : 'Смотреть'}"><span class="tri"></span></button>
       <button class="fav-ov" data-sa="fav" title="В избранное">♥</button>
       <div class="badges">
         ${raw(q ? html`<span class="chip ${q}">${q === 'q2160' ? '4K' : '1080p'}</span>` : '')}
@@ -4146,6 +4333,7 @@ function resultRow(r, ix) {
         <a class="flink" data-sa="kp">Кинопоиск</a>
         <a class="flink" data-sa="imdb">IMDb</a>
       </div>
+      ${raw(hbar)}
     </div>
     <div class="body">
       <div class="title-row"><span class="title clamp2" title="${title}">${title}</span></div>
@@ -4155,7 +4343,7 @@ function resultRow(r, ix) {
       <button class="menu-ico" data-menu title="Ещё" aria-label="Ещё">${raw(ico('more', 18))}</button>
     </div>
     <div class="ctxmenu hidden">
-      ${raw(r.provider === 'top24' || r.provider === 'topcat' ? '' : '<button data-sa="playnow">Смотреть сразу</button><div class="sep"></div>')}
+      ${raw(card ? '<button data-sa="playnow">Смотреть сразу</button><div class="sep"></div>' : '<button data-sa="card">Карточка фильма</button><div class="sep"></div>')}
       <button data-sa="kp">Кинопоиск</button>
       <button data-sa="imdb">IMDb</button>
       <div class="sep"></div>
@@ -4560,6 +4748,12 @@ async function libRatings() {
   });
   if (changed) paintLibrary();
 }
+/* resultOpensCard — открывает ли плитка карточку фильма. Обычная выдача —
+   всегда; ТОП — если включена «сразу карточка». */
+function resultOpensCard(r) {
+  const top = r && (r.provider === 'top24' || r.provider === 'topcat');
+  return !top || searchCardPref();
+}
 async function bindResult(row) {
   const r = (state.searchState.results || [])[parseInt(row.dataset.ix, 10)];
   if (!r) return;
@@ -4567,17 +4761,19 @@ async function bindResult(row) {
   const menu = row.querySelector('.ctxmenu');
   if (menuBtn && menu) menuBtn.addEventListener('click', e => { e.stopPropagation(); menu.classList.toggle('hidden'); });
   const act = (sel, fn) => row.querySelectorAll(sel).forEach(b => b.addEventListener('click', () => { if (menu) menu.classList.add('hidden'); fn(); }));
-  // Клик по карточке раздачи открывает страницу фильма. Исключение — ТОП за
-  // 24 часа и ТОП раздела: раздача там уже выбрана, её запускают кнопкой.
-  const isTopRow = r.provider === 'top24' || r.provider === 'topcat';
-  if (!isTopRow) {
+  // Клик по карточке раздачи открывает страницу фильма. У ТОПа за 24 часа и
+  // ТОПа раздела так — когда стоит галочка «сразу карточка»; без неё раздача
+  // из ТОПа запускается сразу, как раньше.
+  const card = resultOpensCard(r);
+  if (card) {
     row.classList.add('has-card');
     row.addEventListener('click', e => { if (e.target.closest('button, a, .ctxmenu, select, input')) return; openMovie(fromRelease(r)); });
   }
-  // Крупная кнопка на постере: у обычной раздачи открывает карточку фильма,
-  // «Смотреть сразу» — в меню «Ещё». У раздач из ТОПа запускает сразу.
-  act('[data-sa="play"]', () => (isTopRow ? playSearchLink(r) : openMovie(fromRelease(r))));
+  // Крупная кнопка на постере: карточка фильма или сразу просмотр — по тому
+  // же правилу; второе действие — в меню «Ещё».
+  act('[data-sa="play"]', () => (card ? openMovie(fromRelease(r)) : playSearchLink(r)));
   act('[data-sa="playnow"]', () => playSearchLink(r));
+  act('[data-sa="card"]', () => openMovie(fromRelease(r)));
   act('[data-sa="fav"]', () => addToUserlist(r));
   act('[data-sa="magnet"]', () => copyToClip(r.magnet || magnetFromHash(r.hash, r.title), 'Магнит скопирован'));
   act('[data-sa="userlist"]', () => addToUserlist(r));
@@ -4904,6 +5100,7 @@ function prepOverlay(title) {
     <div class="prep-bar"><i data-bar></i></div>
     <div class="prep-stats">${raw(PREP_STAT_SPANS.map(k => '<span data-st="' + k + '">—</span>').join(''))}</div>
     <div class="prep-hint" data-hint>Плеер откроется сам, когда появятся файлы раздачи.</div>
+    <div class="prep-health hidden" data-health></div>
     <div class="btn-group"><button data-cancel>Отмена</button></div>
   </div>`;
   document.body.appendChild(ov);
@@ -4921,6 +5118,7 @@ function prepOverlay(title) {
       if (stat <= 1 && seeds === 0) el('[data-hint]').textContent = 'Сервер ищет раздающих. Если сидов нет, показ не начнётся — можно попробовать другую раздачу.';
     },
     hint(text) { el('[data-hint]').textContent = text; },
+    health(h) { paintHealthBox(ov.querySelector('.modal'), el('[data-health]'), h); },
     fail(text) { el('[data-stage]').textContent = text; ov.querySelector('.spin').classList.add('stop'); },
     close(ok) { api.cancelled = true; warpEnd(!!ok); ov.remove(); },
   };
@@ -4941,6 +5139,7 @@ async function waitForFiles(t, waitMs) {
   // Свежую раздачу сервер добавляет сам, но уже известную надо разбудить.
   await torrentAction('add', { link: hash, save_to_db: true }).catch(() => {});
   await torrentAction('start', { hash }).catch(() => {});
+  const hw = healthTracker();
   try {
     while (!ov.cancelled && Date.now() < deadline) {
       const st = await statTorrent(hash).catch(() => null);
@@ -4948,6 +5147,11 @@ async function waitForFiles(t, waitMs) {
       if (st && typeof st === 'object') {
         ov.update(st);
         if (Array.isArray(st.file_stats) && st.file_stats.length) return rememberStat(hash, st);
+        // Плеер ещё не открыт — здесь можно и трекеры добавить, и сервер
+        // настроить: перезапуск торрент-клиента никому не помешает.
+        const h = hw.feed(st);
+        ov.health(h);
+        boostStep(t, h, true, msg => { if (!ov.cancelled) ov.hint(msg); });
       }
       await sleep(1000);
     }
@@ -4972,6 +5176,80 @@ async function warnIfNoSeeds(t) {
   if (seeds === 0 && peers === 0) toast('Раздающих пока нет — загрузка может не начаться', true);
 }
 
+/* ---------- слабые раздачи: распознать и усилить ----------
+   Раздача «плохая», если пиров нет дольше 12 секунд или данные не идут
+   20 секунд (liveHealth). Тогда внизу окна ожидания и панели загорается
+   красная полоса с причиной, и раздача усиливается:
+   1) сразу — ей добавляются публичные трекеры; показ это не прерывает;
+   2) если и через 25 секунд пиров нет — сервер настраивается для слабых
+      раздач: DHT, PEX, uTP, ретрекеры, больше соединений и кэша. TorrServer
+      при этом перезапускает торрент-клиент, поэтому само это делается только
+      пока плеер не открыт и через сервер больше ничего не играет; во время
+      показа — кнопкой «Усилить», а плеер затем открывается заново.
+   Выключается в Настройках: «Автоусиление слабых раздач». */
+const AUTOBOOST_KEY = 'tc_autoboost';
+function autoBoostOn() { return localStorage.getItem(AUTOBOOST_KEY) !== '0'; }
+const boostMemo = new Map();
+function boostMemoOf(hash) {
+  let m = boostMemo.get(hash);
+  if (!m) { m = { trackersAt: 0, tunedAt: 0, busy: false }; boostMemo.set(hash, m); }
+  return m;
+}
+function boostRequest(t, settings) {
+  return api('/api/boost', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ hash: t.hash, magnet: t.magnet || '', settings: !!settings }) });
+}
+// streamsBusy — играет ли через сервер что-то ещё: смена настроек TorrServer
+// оборвала бы и это.
+function streamsBusy(hash) {
+  if ((state.now || []).some(x => x && x.hash && x.hash !== hash)) return true;
+  try { if (typeof mu === 'object' && mu && mu.kind !== 'radio' && mu.audio && mu.audio.src && !mu.audio.paused) return true; } catch {}
+  return false;
+}
+function boostSummary(j, settings) {
+  const bits = [];
+  if (j && j.trackers) bits.push('добавлено трекеров: ' + j.trackers);
+  if (j && j.changes && j.changes.length) bits.push('сервер настроен: ' + j.changes.join('; '));
+  else if (settings) bits.push('настройки сервера уже подходят — раздаче не хватает раздающих');
+  return bits.join(' · ') || 'трекеры уже на месте';
+}
+/* healthTracker следит, идут ли данные: liveHealth нужен срок без движения. */
+function healthTracker() {
+  const started = Date.now();
+  let last = 0, moved = Date.now();
+  return {
+    feed(st) {
+      const f = prepFigures(st, started);
+      const prog = (f.preBytes || 0) + (f.loaded || 0);
+      if (prog > last) { last = prog; moved = Date.now(); }
+      return liveHealth({ age: Date.now() - started, stall: Date.now() - moved, seeds: f.seeds, peers: f.active, all: f.all, sp: f.sp });
+    },
+  };
+}
+/* paintHealthBox — красная (или жёлтая) полоса внизу окна и причина словами. */
+function paintHealthBox(box, line, h) {
+  const lv = h && (h.level === 'bad' || h.level === 'weak') ? h.level : '';
+  if (box) { box.classList.toggle('h-bad', lv === 'bad'); box.classList.toggle('h-weak', lv === 'weak'); }
+  if (line) { line.classList.toggle('hidden', !lv); line.textContent = lv ? (lv === 'bad' ? 'Слабая раздача: ' : 'Медленно: ') + h.reason : ''; }
+}
+/* boostStep — очередной шаг автоусиления; say — куда сказать, что сделано,
+   tune — можно ли сейчас менять настройки сервера. */
+async function boostStep(t, h, tune, say) {
+  if (!autoBoostOn() || !h || h.level !== 'bad' || !t || !t.hash) return null;
+  const m = boostMemoOf(t.hash);
+  if (m.busy) return null;
+  let settings;
+  if (!m.trackersAt) settings = false;
+  else if (tune && !m.tunedAt && Date.now() - m.trackersAt >= 25000 && !streamsBusy(t.hash)) settings = true;
+  else return null;
+  m.busy = true;
+  try {
+    const j = await boostRequest(t, settings);
+    say((settings ? 'Пиров всё нет — ' : 'Слабая раздача, усиливаю: ') + boostSummary(j, settings), j);
+    return j;
+  } catch (e) { say('Усилить раздачу не удалось: ' + e.message); return null; }
+  finally { if (settings) m.tunedAt = Date.now(); else m.trackersAt = Date.now(); m.busy = false; }
+}
+
 /* ---------- ход подгрузки во время показа ---------- */
 
 /* Панель в углу: пока данных мало, плеер показывает «буферизацию», и без
@@ -4991,10 +5269,32 @@ function progressPanel(t, f, next) {
     <div class="prep-bar"><i data-bar></i></div>
     <div class="prep-stats"><span data-st="stage">—</span>${raw(PREP_STAT_SPANS.map(k => '<span data-st="' + k + '">—</span>').join(''))}</div>
     <div class="prep-hint" data-hint></div>
+    <div class="prep-health hidden" data-health></div>
+    <div class="dl-boost hidden" data-boostbox>
+      <button data-boost title="Добавить раздаче публичные трекеры и настроить сервер для слабых раздач (DHT, PEX, uTP, соединения, кэш). Сервер при этом перезапустит торрент-клиент — плеер, возможно, придётся открыть заново">⚡ Усилить</button>
+      <button class="hidden" data-reopen title="Открыть эту серию в плеере заново">↻ Открыть плеер заново</button>
+    </div>
     <div class="prep-next hidden" data-nextbox></div>`;
   document.body.appendChild(ov);
   const el = s => ov.querySelector(s);
   el('[data-send]').addEventListener('click', () => sendToDevice(t, f));
+  const hw = healthTracker();
+  const say = msg => { const x = el('[data-hint]'); if (x) { x.textContent = msg; x.dataset.boost = String(Date.now()); } };
+  el('[data-reopen]').addEventListener('click', () => { panel.stop(); playSelected(t, f); });
+  el('[data-boost]').addEventListener('click', async () => {
+    const b = el('[data-boost]'); if (!b || b.disabled) return;
+    b.disabled = true; b.textContent = 'Усиливаю…';
+    // Во время другого показа настройки сервера не трогаются: перезапуск
+    // торрент-клиента оборвал бы и его.
+    const tune = !streamsBusy(t.hash);
+    try {
+      const j = await boostRequest(t, tune);
+      const m = boostMemoOf(t.hash); m.trackersAt = Date.now(); if (tune) m.tunedAt = Date.now();
+      say(boostSummary(j, tune) + (tune ? '' : ' · настройки сервера не тронуты: идёт другой показ'));
+      if (j && j.restarted) { const r = el('[data-reopen]'); if (r) r.classList.remove('hidden'); toast('Сервер перезапустил торрент-клиент — если плеер остановился, откройте его заново'); }
+    } catch (e) { say('Усилить не удалось: ' + e.message); }
+    finally { if (!stopped) { b.disabled = false; b.textContent = '⚡ Усилить'; } }
+  });
   const started = Date.now();
   let stopped = false;
   let announced = false;
@@ -5016,7 +5316,8 @@ function progressPanel(t, f, next) {
       // скорость скачет, а «загружено» относится ко всей раздаче. Поэтому они
       // убираются, и опрос сервера прекращается — просмотру ничего не мешает.
       clearInterval(timer);
-      ['.prep-bar', '.prep-stats', '[data-hint]'].forEach(s => { const x = el(s); if (x) x.remove(); });
+      ['.prep-bar', '.prep-stats', '[data-hint]', '[data-health]', '[data-boostbox]'].forEach(s => { const x = el(s); if (x) x.remove(); });
+      ov.classList.remove('h-bad', 'h-weak');
       const sp = ov.querySelector('.spin'); if (sp) sp.remove();
       el('[data-sub]').textContent = 'Показ идёт · ' + el('[data-sub]').textContent;
       ov.classList.add('done');
@@ -5081,14 +5382,24 @@ function progressPanel(t, f, next) {
       || (stat === 3 && sawPreload)
       || (stat === 3 && age > 15000 && (fig.loaded > 0 || fig.sp > 0))) { panel.ready(); return; }
     if (fig.preBytes > lastBytes || fig.loaded > lastLoaded) { lastBytes = fig.preBytes; lastLoaded = fig.loaded; lastMove = Date.now(); }
-    if (seeds === 0 && peers === 0) {
-      el('[data-hint]').textContent = 'Раздающих нет: показ не начнётся, пока не появятся сиды. Попробуйте другую раздачу.';
+    // Здоровье раздачи: красная полоса внизу панели и кнопка «Усилить».
+    const h = hw.feed(st);
+    paintHealthBox(ov, el('[data-health]'), h);
+    { const bb = el('[data-boostbox]'); if (bb) bb.classList.toggle('hidden', !(h.level === 'bad' || h.level === 'weak') && el('[data-reopen]').classList.contains('hidden')); }
+    // Само — только трекеры: плеер уже открыт, перезапуск клиента его оборвёт.
+    boostStep(t, h, false, say);
+    // Сообщение об усилении держится 8 секунд, потом — обычная подсказка.
+    const hintEl = el('[data-hint]');
+    const boostMsg = hintEl && hintEl.dataset.boost && Date.now() - Number(hintEl.dataset.boost) < 8000;
+    if (boostMsg) { /* оставить */ }
+    else if (seeds === 0 && peers === 0) {
+      hintEl.textContent = 'Раздающих нет: показ не начнётся, пока не появятся сиды. Попробуйте «Усилить» или другую раздачу.';
     } else if (stat <= 1) {
-      el('[data-hint]').textContent = 'Сервер ищет раздающих...';
+      hintEl.textContent = 'Сервер ищет раздающих...';
     } else if (fig.pre > 0) {
-      el('[data-hint]').textContent = 'Набирается буфер: показ начнётся, когда он заполнится.';
+      hintEl.textContent = 'Набирается буфер: показ начнётся, когда он заполнится.';
     } else {
-      el('[data-hint]').textContent = 'Плеер открыт и ждёт данных.';
+      hintEl.textContent = 'Плеер открыт и ждёт данных.';
     }
     // Долгое ожидание без движения не должно висеть вечно; пока буфер
     // растёт, панель остаётся.
@@ -5618,6 +5929,11 @@ async function launchPlayer(key, url, title, extra) {
   if (extra && extra.hash) {
     q += '&hash=' + encodeURIComponent(extra.hash);
     if (extra.index) q += '&index=' + encodeURIComponent(extra.index);
+    // Выбранная озвучка сериала: демон найдёт её дорожку в файле, и VLC или
+    // mpv откроются сразу с ней, а не с первой дорожкой файла.
+    await loadDubPrefs().catch(() => {});
+    const dub = extra.dub != null ? extra.dub : dubFor(title);
+    if (dub) q += '&dub=' + encodeURIComponent(dub);
   }
   const r = await fetch('/api/player/launch?' + q, { method: 'POST' });
   let j = null;
@@ -5625,6 +5941,8 @@ async function launchPlayer(key, url, title, extra) {
   if (j && j.ok) {
     if (j.url_mode === 'playlist') toast('Плееру передан список серий' + (j.resume ? ' — продолжение с места остановки' : ''));
     else if (!j.watching) toast('Плеер не сообщает позицию — отметку придётся ставить вручную');
+    const d = j.dub;
+    if (d && d.wanted) toast(d.applied ? 'Озвучка ' + d.wanted + ': включена дорожка ' + (d.label ? '«' + d.label + '»' : '№' + (d.track + 1)) : 'Озвучка ' + d.wanted + ': ' + (d.why || 'дорожка не выбрана'));
     return j;
   }
   toast('Плеер не найден или не запустился', true);
@@ -5819,7 +6137,7 @@ async function handoffArrived(d) {
 
 const MV_CACHE_TTL = 10 * 60000;
 const mvCache = new Map();
-const mv = { run: 0, key: '', spec: null, rows: [], pending: {}, errs: [], meta: null, eps: null, season: 0, qual: '', ru: false, sort: 'best', started: 0 };
+const mv = { run: 0, key: '', spec: null, rows: [], pending: {}, errs: [], meta: null, eps: null, season: 0, qual: '', ru: false, dub: '', dubTouched: false, sort: 'best', started: 0 };
 
 /* fromRelease — заготовка карточки по раздаче: чистое название и год из
    названия раздачи, сезон — если он в нём указан. */
@@ -5878,7 +6196,7 @@ async function renderMovie(root) {
   const fresh = mvCache.get(key);
   const same = mv.key === key;
   if (!same) {
-    Object.assign(mv, { key, spec: m, rows: [], pending: {}, errs: [], meta: null, eps: null, season: Number(m.season) || 0, qual: '', ru: false, sort: 'best', started: Date.now() });
+    Object.assign(mv, { key, spec: m, rows: [], pending: {}, errs: [], meta: null, eps: null, season: Number(m.season) || 0, qual: '', ru: false, dub: dubFor(m.title), dubTouched: false, sort: 'best', started: Date.now() });
     if (fresh && Date.now() - fresh.at < MV_CACHE_TTL) { mv.rows = fresh.rows.slice(); mv.meta = fresh.meta; mv.eps = fresh.eps; mv.errs = fresh.errs; mv.cached = true; }
     else mv.cached = false;
   }
@@ -5889,6 +6207,12 @@ async function renderMovie(root) {
   if (!mv.cached) { loadMovieMeta(run); searchMovieReleases(run); }
   else if (mv.meta) paintMovieEps();
   if (isMovieSeries() && !mv.eps) loadMovieEps(run);
+  // Выбор озвучки помнит демон: список читается один раз за сеанс.
+  if (!dubState.prefs) loadDubPrefs().then(() => {
+    if (!mvLive(run) || mv.dubTouched) return;
+    const d = dubFor(m.title) || (m.query ? dubFor(m.query) : '');
+    if (d !== mv.dub) { mv.dub = d; paintMovieReleases(); paintMovieHeadBits(); }
+  });
 }
 const mvLive = run => run === mv.run && state.view === 'movie';
 
@@ -5987,8 +6311,10 @@ function mvRanked() {
   const rows = mvRelevant().map(r => ({ r, q: rateRelease(r) }));
   return rows.map(x => Object.assign(x, { w: movieScore(x.r, x.q, isMovieSeries() ? mv.season : 0) }));
 }
-function mvFiltered(list) {
+function mvFiltered(list, noDub) {
+  const dub = !noDub && mv.dub && isMovieSeries() ? mv.dub : '';
   return list.filter(({ r, q }) => {
+    if (dub && !releaseHasDub(r.title || r.name, dub)) return false;
     if (mv.qual === '4k' && q.res !== '4K') return false;
     if (mv.qual === 'fhd' && !(q.res === '4K' || q.res === '1080p')) return false;
     if (mv.qual === 'hd' && !(q.res === '720p' || q.res === 'SD' || !q.res)) return false;
@@ -6088,7 +6414,7 @@ function paintMovieHeadBits() {
   if (pk) {
     if (pick) {
       const rq = pick.q;
-      pk.innerHTML = html`<span class="mv-pick-k">Лучший выбор</span> ${[rq.res, rq.source, rq.audio].filter(Boolean).join(' · ') || 'без пометок'} · ⬆ ${pick.r.seed || 0} раздающих${pick.r.size_bytes ? ' · ' + fmtSize(pick.r.size_bytes) : ''}${tv && mv.season ? ' · сезон ' + mv.season : ''}`;
+      pk.innerHTML = html`<span class="mv-pick-k">Лучший выбор</span> ${[rq.res, rq.source, rq.audio].filter(Boolean).join(' · ') || 'без пометок'} · ⬆ ${pick.r.seed || 0} раздающих${pick.r.size_bytes ? ' · ' + fmtSize(pick.r.size_bytes) : ''}${tv && mv.season ? ' · сезон ' + mv.season : ''}${tv && mv.dub ? ' · ' + mv.dub : ''}`;
     } else pk.textContent = '';
   }
 }
@@ -6173,21 +6499,31 @@ function paintMovieReleases() {
   const bestKeyNow = (mvBestPick() || {}).r;
   const maxQ = all.length ? Math.max(...all.map(x => x.q.score)) : 0;
   const q = k => `<button class="mv-ch${mv.qual === k ? ' on' : ''}" data-mv-q="${k}">`;
+  // Озвучки — по раздачам, подходящим под остальные фильтры: число рядом с
+  // названием — сколько раздач останется.
+  const dubs = tv ? dubCounts(mvFiltered(all, true).map(x => x.r)) : [];
+  const dubBar = tv && (dubs.length || mv.dub) ? html`<div class="mv-chs mv-dubs"><span class="mv-chs-l">Озвучка</span>
+      <button class="mv-ch${mv.dub ? '' : ' on'}" data-mv-dub="">Любая</button>
+      ${raw(dubs.slice(0, 10).map(([d, n]) => html`<button class="mv-ch${mv.dub === d ? ' on' : ''}" data-mv-dub="${d}" title="${d === mv.dub ? 'Выбрана: подписка ждёт серию в ней, плеер включит её дорожку' : 'Показать раздачи с этой озвучкой и запомнить выбор для сериала'}">${d} <i class="mv-ck">${n}</i></button>`).join(''))}
+      ${raw(mv.dub && !dubs.some(([d]) => d === mv.dub) ? html`<button class="mv-ch on" data-mv-dub="${mv.dub}">${mv.dub} <i class="mv-ck">0</i></button>` : '')}</div>` : '';
   const rows = flt.slice(0, 60).map(x => {
     const { r, q: rq } = x;
     const cov = tv ? releaseSeasons(r.title || r.name) : null;
+    const hl = healthOf(r);
     const tags = [];
     if (r === bestKeyNow) tags.push('<span class="chip best">★ Лучший выбор</span>');
     if ((r.seed || 0) >= 30 && !rq.bad) tags.push('<span class="chip fast">быстрый старт</span>');
     if (rq.score === maxQ && r !== bestKeyNow && rq.score >= 60) tags.push('<span class="chip hq">лучшее качество</span>');
     if (cov && tv) tags.push('<span class="chip series">' + (cov.from === cov.to ? 'сезон ' + cov.from : cov.to >= 99 ? 'все сезоны' : 'сезоны ' + cov.from + '–' + cov.to) + '</span>');
+    if (tv) dubsOf(r.title || r.name || '').slice(0, 3).forEach(d => tags.push(html`<span class="chip dub${d === mv.dub ? ' on' : ''}">${d}</span>`));
     const meta = [rq.res, rq.source, rq.codec, rq.hdr, rq.audio].filter(Boolean).join(' · ');
-    return html`<div class="rel-row${r === bestKeyNow ? ' top' : ''}">
+    const hnote = hl.level === 'bad' || hl.level === 'weak' ? html`<span class="rel-health h-${hl.level}" title="${hl.reasons.join('; ')}">${hl.level === 'bad' ? '⚠ ' : ''}${hl.reasons[0]}</span>` : '';
+    return html`<div class="rel-row${r === bestKeyNow ? ' top' : ''}${hl.level === 'bad' ? ' h-bad' : hl.level === 'weak' ? ' h-weak' : ''}">
       <span class="chip rq rq-${rq.tier}" title="${rateTip(rq)}">${rq.score}</span>
       <div class="rel-main">
         <div class="rel-title" title="${r.title || r.name}">${r.title || r.name}</div>
         <div class="rel-tags">${raw(tags.join(''))}<span>${meta || 'без пометок о качестве'}</span></div>
-        <div class="rel-nums"><span>${r.size_bytes ? fmtSize(r.size_bytes) : (r.size || '')}</span><span class="${(r.seed || 0) >= 10 ? 'good' : (r.seed || 0) ? '' : 'bad'}">⬆ ${r.seed || 0}</span>${raw(r.peer != null ? '<span>⬇ ' + esc(r.peer) + '</span>' : '')}<span class="page-sub" style="margin:0">${(r._srcs || [r._p]).map(s => SRC_NAME[s] || s).join(' + ')}</span>${raw(rq.notes.length ? '<span class="rel-note">' + esc(rq.notes.join(', ')) + '</span>' : '')}</div>
+        <div class="rel-nums"><span>${r.size_bytes ? fmtSize(r.size_bytes) : (r.size || '')}</span><span class="${(r.seed || 0) >= 10 ? 'good' : (r.seed || 0) ? '' : 'bad'}">⬆ ${r.seed || 0}</span>${raw(r.peer != null ? '<span>⬇ ' + esc(r.peer) + '</span>' : '')}<span class="page-sub" style="margin:0">${(r._srcs || [r._p]).map(s => SRC_NAME[s] || s).join(' + ')}</span>${raw(rq.notes.length ? '<span class="rel-note">' + esc(rq.notes.join(', ')) + '</span>' : '')}${raw(hnote)}</div>
       </div>
       <button class="iconbtn mv-relfav${relFav(r) ? ' on' : ''}" data-mv-relfav="${mv.rows.indexOf(r)}" title="${relFav(r) ? 'Убрать раздачу из избранного' : 'Эту раздачу — в избранное'}">${raw(ico('heart', 16))}</button>
       <button class="${r === bestKeyNow ? 'primary' : ''}" data-mv-rel="${mv.rows.indexOf(r)}">${raw(ico('play', 15))}Смотреть</button>
@@ -6198,6 +6534,7 @@ function paintMovieReleases() {
       <select id="mvSort" style="width:auto" title="Сортировка"><option value="best" ${mv.sort === 'best' ? 'selected' : ''}>лучшие для просмотра</option><option value="seed" ${mv.sort === 'seed' ? 'selected' : ''}>по раздающим</option><option value="quality" ${mv.sort === 'quality' ? 'selected' : ''}>по качеству</option><option value="size" ${mv.sort === 'size' ? 'selected' : ''}>по размеру</option></select></div>
     <div class="mv-chs">${raw(q('') + 'Любое качество</button>' + q('4k') + '4K</button>' + q('fhd') + '1080p и выше</button>' + q('hd') + '720p и ниже</button>')}
       <button class="mv-ch${mv.ru ? ' on' : ''}" data-mv-ru>Русская дорожка</button></div>
+    ${raw(dubBar)}
     ${raw(tv && mv.season ? html`<div class="page-sub" style="margin:6px 0">Показаны раздачи сезона ${mv.season} и сборники, где он есть. <button class="link-btn" data-mv-season="0">Все сезоны</button></div>` : '')}
     ${raw(rows ? '<div class="mv-rels">' + rows + '</div>' : (pend.length ? skeleton('Ищу раздачи…', 4) : '<div class="empty">' + (all.length ? 'Под выбранные фильтры раздач нет.' : 'Живых раздач не нашлось.') + (mv.errs.length ? '</div><div class="hint" style="text-align:center">' + esc(mv.errs.join(' · ')) + '</div>' : '</div>')))}
     ${raw(rows && mv.errs.length ? html`<div class="hint">${mv.errs.join(' · ')}</div>` : '')}
@@ -6228,7 +6565,7 @@ function onMovieClick(e) {
       if (act.dataset.mode === 'lib') { const l = mvLibMatches(); if (l.length) watchNow(l.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))[0]); }
       else { const p = mvBestPick(); if (p) playSearchLink(p.r); }
     }
-    else if (k === 'follow') subsAdd(subsName(m.title), m.query || '');
+    else if (k === 'follow') subsAdd(subsName(m.title), m.query || '', isMovieSeries() ? mv.dub : '');
     else if (k === 'fav') { const it = $('#mv')._fav; toggleDiscFav(it); paintMovie(); }
     else if (k === 'trailer') openTrailer({ title: m.title + (m.year ? ' ' + m.year : '') });
     else if (k === 'kp') openExternal(kpSearchUrl(m.title + (m.year ? ' ' + m.year : '')));
@@ -6238,6 +6575,18 @@ function onMovieClick(e) {
   if (se) { mv.season = Number(se.dataset.mvSeason) || 0; paintMovieEps(); paintMovieReleases(); paintMovieHeadBits(); return; }
   const q = t.closest('[data-mv-q]'); if (q) { mv.qual = q.dataset.mvQ; paintMovieReleases(); return; }
   if (t.closest('[data-mv-ru]')) { mv.ru = !mv.ru; paintMovieReleases(); return; }
+  const dc = t.closest('[data-mv-dub]');
+  if (dc) {
+    const d = dc.dataset.mvDub || '';
+    if (d === mv.dub) return;
+    mv.dub = d; mv.dubTouched = true;
+    paintMovieReleases(); paintMovieHeadBits();
+    const name = subsName(mv.spec.title);
+    setDubFor(name, d).then(sub => toast(d
+      ? 'Озвучка «' + d + '» запомнена для «' + name + '»: ' + (sub ? 'подписка ждёт серии в ней, ' : '') + 'плеер включит её дорожку'
+      : 'Озвучка для «' + name + '» — любая'));
+    return;
+  }
   const rf = t.closest('[data-mv-relfav]'); if (rf) { const r = mv.rows[+rf.dataset.mvRelfav]; if (r) toggleRelFav(r); return; }
   const rel = t.closest('[data-mv-rel]'); if (rel) { const r = mv.rows[+rel.dataset.mvRel]; if (r) playSearchLink(r); return; }
   const lb = t.closest('[data-mv-lib]'); if (lb) { const x = (state.lib || []).find(y => y.hash === lb.dataset.mvLib); if (x) watchNow(x); return; }
@@ -6250,6 +6599,74 @@ function onMovieClick(e) {
     toast('Этой серии нет в библиотеке — выберите раздачу сезона ' + sn + ' ниже');
     const rel = $('#mvRel'); if (rel) rel.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
+}
+/* ================= ОЗВУЧКА СЕРИАЛА =================
+   У сериала раздач в разных озвучках много, и смотреть его обычно хотят в
+   одной. Выбор помнит демон (dubs.json), и он работает везде:
+   - в карточке сериала остаются раздачи только с этой озвучкой, «Смотреть
+     лучшую» выбирает среди них;
+   - подписка считает новой серию только в этой озвучке;
+   - VLC и mpv открываются сразу с нужной дорожкой, если в файле их несколько.
+   Озвучку раздачи видно по названию: «… | LostFilm», «HDRezka Studio». */
+const dubState = { prefs: null, studios: [], busy: null };
+function loadDubPrefs(force) {
+  if (dubState.prefs && !force) return Promise.resolve(dubState.prefs);
+  if (dubState.busy) return dubState.busy;
+  dubState.busy = api('/api/dubs')
+    .then(j => { dubState.prefs = (j && j.prefs) || {}; dubState.studios = (j && j.studios) || []; return dubState.prefs; })
+    .catch(() => { dubState.prefs = dubState.prefs || {}; return dubState.prefs; })
+    .finally(() => { dubState.busy = null; });
+  return dubState.busy;
+}
+/* dubKeysOf — под какими именами мог быть запомнен выбор: раздача называется
+   «Русское / English / Сезон…», а выбор сделан в карточке «Русское». Ключ —
+   как у демона (normTitle): без регистра, знаков и с «ё» → «е». */
+function dubKeysOf(title) {
+  const raw = String(title || '');
+  const out = new Set();
+  const add = s => { const k = subsKey(s); if (k.length >= 2) out.add(k); };
+  add(raw);
+  add(subsName(raw));
+  raw.split(' / ').forEach(part => add(subsName(part.trim())));
+  add(cleanSearchTitle(raw).q);
+  return [...out];
+}
+function dubFor(title) {
+  const p = dubState.prefs || {};
+  for (const k of dubKeysOf(title)) if (p[k]) return p[k];
+  return '';
+}
+// releaseHasDub — есть ли в раздаче эта озвучка (студии нет в списке — ищем
+// её название словом).
+function releaseHasDub(title, dub) {
+  if (!dub) return true;
+  if (dubsOf(title).includes(dub)) return true;
+  if (DUB_STUDIOS.some(([n]) => n === dub)) return false;
+  const k = subsKey(dub);
+  return !!k && (' ' + subsKey(title) + ' ').includes(' ' + k + ' ');
+}
+/* setDubFor запоминает выбор и переносит его в подписку на этот сериал. */
+async function setDubFor(series, dub) {
+  const name = String(series || '').trim();
+  if (!name) return;
+  try {
+    const j = await api('/api/dubs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ series: name, dub: dub || '' }) });
+    dubState.prefs = dubState.prefs || {};
+    const k = (j && j.series) || subsKey(name);
+    if (j && j.dub) dubState.prefs[k] = j.dub; else delete dubState.prefs[k];
+  } catch (e) { toast('Озвучка не запомнена: ' + e.message, true); return; }
+  const key = subsKey(name);
+  const sub = (state.subs || []).find(s => subsKey(s.title) === key || subsKey(s.query) === key);
+  if (sub && (sub.dub || '') !== (dub || '')) {
+    try { await subsAction('dub', { id: sub.id, dub: dub || '' }); sub.dub = dub || ''; } catch { /* подписка вне сети — останется как была */ }
+  }
+  return sub || null;
+}
+/* dubCounts — озвучки в списке раздач с числом раздач, частые первыми. */
+function dubCounts(rows) {
+  const m = new Map();
+  rows.forEach(r => dubsOf(r.title || r.name || '').forEach(d => m.set(d, (m.get(d) || 0) + 1)));
+  return [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'ru'));
 }
 /* ================= АУДИО =================
    Раздел с тремя вкладками: музыка, аудиокниги и радио. Всё играет прямо в
@@ -8888,18 +9305,84 @@ async function pollTorrents() {
   await paintCacheCard(list);
 }
 
-/* Сводка: суммарные скорости, объёмы и настройки кэша самого сервера. Настройки
-   спрашиваются один раз — они меняются редко. */
+/* ---------- инфографика загрузок ----------
+   История скорости собирается из тех же снимков списка, что приходят раз в
+   две секунды, — ни одного лишнего запроса. Общая скорость — две минуты
+   (60 точек), у каждой раздачи — последние 30 точек. По ним же видно, какая
+   раздача «стоит»: её строка подсвечивается красным, рядом — «⚡ Усилить». */
+const DL_HIST_N = 60;
+const dlHist = { at: 0, down: [], up: [], per: new Map() };
+let dlLastList = [];
+let dlBoostPlan = null;
+function dlSample(list) {
+  const now = Date.now();
+  dlLastList = list;
+  if (now - dlHist.at < 900) return; // лента и опрос вместе не удваивают точки
+  dlHist.at = now;
+  const sum = k => list.reduce((n, t) => n + (Number(t[k]) || 0), 0);
+  dlHist.down.push(sum('download_speed')); dlHist.up.push(sum('upload_speed'));
+  if (dlHist.down.length > DL_HIST_N) { dlHist.down.shift(); dlHist.up.shift(); }
+  const seen = new Set();
+  list.forEach(t => {
+    seen.add(t.hash);
+    let p = dlHist.per.get(t.hash);
+    if (!p) { p = { sp: [], first: now, moved: now, got: 0 }; dlHist.per.set(t.hash, p); }
+    p.sp.push(Number(t.download_speed) || 0); if (p.sp.length > 30) p.sp.shift();
+    const got = (Number(t.loaded_size) || 0) + (Number(t.preloaded_bytes) || 0);
+    if (got > p.got) { p.got = got; p.moved = now; }
+  });
+  for (const h of [...dlHist.per.keys()]) if (!seen.has(h)) dlHist.per.delete(h);
+}
+// sparkPath — линия по точкам в прямоугольнике w×h (максимум — верх).
+function sparkPath(vals, w, h, max) {
+  const n = vals.length;
+  if (n < 2) return '';
+  return vals.map((v, i) => (i ? 'L' : 'M') + ((i / (n - 1)) * w).toFixed(1) + ' ' + (h - 1 - (Math.min(v, max) / max) * (h - 4)).toFixed(1)).join(' ');
+}
+function sparkSvg(vals, w, h) {
+  const max = Math.max(1, ...vals);
+  const d = sparkPath(vals, w, h, max);
+  return `<svg class="spark" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" preserveAspectRatio="none" aria-hidden="true">${d ? `<path class="sp-area" d="${d} L${w} ${h} L0 ${h} Z"/><path class="sp-line" d="${d}"/>` : ''}</svg>`;
+}
+function speedChartSvg(down, up) {
+  const W = 600, H = 96;
+  const max = Math.max(64 * 1024, ...down, ...up);
+  const dd = sparkPath(down, W, H, max), du = sparkPath(up, W, H, max);
+  const grid = [0.25, 0.5, 0.75].map(k => `<line x1="0" x2="${W}" y1="${(H * k).toFixed(1)}" y2="${(H * k).toFixed(1)}"/>`).join('');
+  return `<svg class="dl-chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Скорость за последние две минуты"><g class="dc-grid">${grid}</g>${dd ? `<path class="dc-area" d="${dd} L${W} ${H} L0 ${H} Z"/><path class="dc-down" d="${dd}"/>` : ''}${du ? `<path class="dc-up" d="${du}"/>` : ''}</svg>`;
+}
+/* dlRowHealth — состояние раздачи на сервере. Тревога — только у нужной
+   раздачи: её смотрят или она подгружается. Раздача, которую никто не
+   смотрит, без скорости — это норма, а не поломка. */
+function dlRowHealth(t) {
+  const p = dlHist.per.get(t.hash) || { first: Date.now(), moved: Date.now() };
+  const stat = Number(t.stat);
+  const playing = (state.now || []).some(x => x && x.hash === t.hash);
+  const sp = Number(t.download_speed) || 0;
+  if (!(stat === 1 || stat === 2 || playing)) return sp > 0 ? { level: 'ok', reason: 'качается' } : { level: 'idle', reason: 'ждёт: сейчас её никто не смотрит' };
+  const h = liveHealth({ age: Date.now() - p.first, stall: Date.now() - p.moved, seeds: t.connected_seeders, peers: t.active_peers, all: t.total_peers, sp });
+  return h.level === 'ok' ? { level: 'ok', reason: sp > 0 ? 'качается' : 'подключена' } : h;
+}
+const DL_LEVELS = [['ok', 'качаются'], ['idle', 'ждут'], ['weak', 'медленно'], ['bad', 'стоят']];
+
+/* Сводка: график скорости, раздачи по состояниям, суммарные цифры и
+   настройки кэша самого сервера. Настройки спрашиваются один раз — они
+   меняются редко. */
 async function paintCacheCard(list) {
   const box = $('#dlSummary');
   if (!box) return;
   const sum = k => list.reduce((n, t) => n + (Number(t[k]) || 0), 0);
+  const down = sum('download_speed'), up = sum('upload_speed');
+  const peak = Math.max(0, ...dlHist.down);
+  const avg = dlHist.down.length ? dlHist.down.reduce((a, b) => a + b, 0) / dlHist.down.length : 0;
+  const counts = { ok: 0, idle: 0, weak: 0, bad: 0 };
+  list.forEach(t => { counts[dlRowHealth(t).level]++; });
   const bits = [
-    ['↓ ' + fmtSpeed(sum('download_speed')), 'суммарная скорость загрузки'],
-    ['↑ ' + fmtSpeed(sum('upload_speed')), 'суммарная скорость отдачи'],
     ['раздач: ' + list.length, 'раздач на сервере'],
     ['подгружено: ' + fmtSize(sum('preloaded_bytes')), 'готово к показу, лежит в кэше'],
     ['прочитано: ' + fmtSize(sum('bytes_read')), 'столько прочитал плеер'],
+    ['пик: ' + fmtSpeed(peak), 'самая высокая скорость за две минуты'],
+    ['в среднем: ' + fmtSpeed(avg), 'средняя скорость за две минуты'],
   ];
   /* Сводка пишется сразу, а настройки сервера дописываются, когда придут: ждать
      их перед первой отрисовкой — значит показывать пустое место, пока идёт
@@ -8912,10 +9395,26 @@ async function paintCacheCard(list) {
     if (c.PreloadCache) cache.push('предзагрузка ' + c.PreloadCache + '%' + (preBytes ? ' (' + fmtSize(preBytes) + ')' : ''));
     if (c.ReaderReadAHead) cache.push('чтение вперёд ' + c.ReaderReadAHead + '%');
     if (c.ConnectionsLimit) cache.push('соединений ' + c.ConnectionsLimit);
-    box.innerHTML = `<div class="row wrap stats-row">`
-      + bits.map(([v, tip]) => html`<span class="stat" title="${tip}">${v}</span>`).join('')
-      + `</div>`
-      + (cache.length ? html`<div class="page-sub" style="margin-top:8px">Настройки сервера: ${cache.join(' · ')}</div>` : '');
+    const total = list.length || 1;
+    const seg = DL_LEVELS.filter(([k]) => counts[k]).map(([k, l]) => html`<i class="ds-${k}" style="flex:${counts[k]}" title="${l}: ${counts[k]}"></i>`).join('');
+    const legend = DL_LEVELS.filter(([k]) => counts[k]).map(([k, l]) => html`<span class="dl-lg"><i class="ds-${k}"></i>${l} ${counts[k]}</span>`).join('');
+    const plan = dlBoostPlan && dlBoostPlan.changes && dlBoostPlan.changes.length ? dlBoostPlan : null;
+    box.innerHTML = html`<div class="dl-dash">
+        <div class="dl-speed">
+          <div class="dl-now"><b class="dl-down">↓ ${fmtSpeed(down)}</b><span class="dl-up">↑ ${fmtSpeed(up)}</span></div>
+          ${raw(speedChartSvg(dlHist.down, dlHist.up))}
+          <div class="dl-axis"><span>2 минуты назад</span><span>сейчас</span></div>
+        </div>
+        <div class="dl-mix">
+          <div class="dl-mix-h">Раздачи на сервере</div>
+          ${raw(list.length ? html`<div class="dl-stack" aria-label="Раздачи по состоянию">${raw(seg)}</div><div class="dl-legend">${raw(legend)}</div>` : '<div class="page-sub">Раздач нет</div>')}
+          ${raw(counts.bad ? html`<div class="dl-alert">${counts.bad} ${plural(counts.bad, 'раздача стоит', 'раздачи стоят', 'раздач стоят')}: нет пиров или данные не идут. Нажмите «⚡» в строке — добавятся трекеры.</div>` : '')}
+        </div>
+      </div>`
+      + `<div class="row wrap stats-row">` + bits.map(([v, tip]) => html`<span class="stat" title="${tip}">${v}</span>`).join('') + `</div>`
+      + (cache.length ? html`<div class="page-sub" style="margin-top:8px">Настройки сервера: ${cache.join(' · ')}</div>` : '')
+      + (plan ? html`<div class="dl-tune"><span>Сервер можно настроить для слабых раздач: ${plan.changes.join('; ')}.</span><button data-dl-tune title="Сервер перезапустит торрент-клиент: идущий показ прервётся на несколько секунд">⚡ Оптимизировать</button></div>` : '')
+      + (dlBoostPlan && dlBoostPlan.notes && dlBoostPlan.notes.length ? html`<div class="page-sub" style="margin-top:6px">Советы: ${dlBoostPlan.notes.join('; ')}</div>` : '');
   };
   render();
   if (state.cache == null) {
@@ -8925,6 +9424,34 @@ async function paintCacheCard(list) {
     if (state.cache) render();
   }
 }
+/* dlLoadPlan — что поправил бы «Оптимизировать» (ничего не меняя). */
+function dlLoadPlan() {
+  api('/api/boost', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dry: true }) })
+    .then(j => { dlBoostPlan = j; if ($('#dlSummary')) paintCacheCard(dlLastList); })
+    .catch(() => { dlBoostPlan = null; });
+}
+function bindDownloadsBoost() {
+  const sum = $('#dlSummary');
+  if (sum) sum.addEventListener('click', async e => {
+    const b = e.target.closest('[data-dl-tune]'); if (!b) return;
+    if (streamsBusy('') && !confirm('Сейчас идёт показ. Сервер перезапустит торрент-клиент, и показ прервётся на несколько секунд. Продолжить?')) return;
+    b.disabled = true; b.textContent = 'Настраиваю…';
+    try {
+      const j = await api('/api/boost', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ settings: true }) });
+      toast(j.changes && j.changes.length ? 'Сервер настроен: ' + j.changes.join('; ') : 'Настройки уже подходят');
+      state.cache = null; dlLoadPlan();
+    } catch (err) { toast('Не удалось настроить сервер: ' + err.message, true); b.disabled = false; b.textContent = '⚡ Оптимизировать'; }
+  });
+  const rows = $('#dlTorrents');
+  if (rows) rows.addEventListener('click', async e => {
+    const b = e.target.closest('[data-boost-row]'); if (!b) return;
+    const t = dlLastList.find(x => x.hash === b.dataset.boostRow); if (!t) return;
+    b.disabled = true;
+    try { const j = await boostRequest(t, false); boostMemoOf(t.hash).trackersAt = Date.now(); toast('«' + (t.title || t.hash).slice(0, 40) + '»: ' + boostSummary(j, false)); }
+    catch (err) { toast('Усилить не удалось: ' + err.message, true); }
+    finally { b.disabled = false; }
+  });
+}
 
 /* Строки раздач обновляются на месте: перерисовка всего списка каждые три
    секунды сбрасывала бы прокрутку, а раздачи с нулевой скоростью прыгали бы
@@ -8932,6 +9459,7 @@ async function paintCacheCard(list) {
 function paintTorrentRows(list) {
   const box = $('#dlTorrents');
   if (!box) return;
+  dlSample(list);
   const rows = list.map(t => {
     const total = Number(t.torrent_size) || 0;
     const loaded = Number(t.loaded_size) || 0;
@@ -8946,10 +9474,10 @@ function paintTorrentRows(list) {
     box.innerHTML = rows.length
       ? `<div class="trow thead"><div>Раздача</div><div>Подгрузка</div><div>Размер</div><div>↓</div><div>↑</div><div>Сиды/пиры</div><div>В кэше</div><div>Прочитано</div></div>`
         + rows.map(r => html`<div class="trow" data-th="${r.t.hash}">
-          <div class="tname" title="${r.t.title || r.t.hash}"><span class="tlabel">${r.t.title || r.t.hash}</span><span class="chip tstat"></span></div>
+          <div class="tname" title="${r.t.title || r.t.hash}"><span class="hdot" data-f="hdot"></span><span class="tlabel">${r.t.title || r.t.hash}</span><span class="chip tstat"></span><button class="tboost hidden" data-boost-row="${r.t.hash}" title="Добавить раздаче публичные трекеры — больше шансов найти пиров">⚡</button></div>
           <div><div class="progress"><i data-f="bar"></i></div></div>
           <div class="tcell" data-f="size"></div>
-          <div class="tcell" data-f="dl"></div>
+          <div class="tcell tdl"><span data-f="dl"></span><span class="tspark" data-f="spark"></span></div>
           <div class="tcell" data-f="ul"></div>
           <div class="tcell" data-f="peers"></div>
           <div class="tcell" data-f="pre"></div>
@@ -8976,6 +9504,15 @@ function paintTorrentRows(list) {
       st.title = r.part > 0 ? 'подгружено ' + Math.round(r.part * 100) + '%' : '';
     }
     row.classList.toggle('busy', r.speed > 0);
+    const h = dlRowHealth(r.t);
+    row.classList.toggle('h-bad', h.level === 'bad');
+    row.classList.toggle('h-weak', h.level === 'weak');
+    const dot = row.querySelector('[data-f="hdot"]');
+    if (dot) { dot.className = 'hdot hd-' + h.level; dot.title = h.reason; }
+    const bb = row.querySelector('[data-boost-row]'); if (bb) bb.classList.toggle('hidden', !(h.level === 'bad' || h.level === 'weak'));
+    const sp = row.querySelector('[data-f="spark"]');
+    const hist = dlHist.per.get(r.t.hash);
+    if (sp && hist) sp.innerHTML = sparkSvg(hist.sp, 64, 18);
   });
 }
 function renderDownloads(root) {
@@ -8992,7 +9529,9 @@ function renderDownloads(root) {
     <h2 class="sec-h">Сохранение на диск</h2>
     <div id="dljobs"></div>`;
   loadDownloads().then(j => { state.dlJobs = j.jobs; $('#dlPath').textContent = j.folder || state.hello.download_folder || '—'; paintDownloads(); });
-  $('[data-act="dlrefresh"]').addEventListener('click', () => { state.cache = null; dlRowsKey = ''; pollDownloads(); });
+  $('[data-act="dlrefresh"]').addEventListener('click', () => { state.cache = null; dlRowsKey = ''; pollDownloads(); dlLoadPlan(); });
+  bindDownloadsBoost();
+  dlLoadPlan();
   pollDownloads();
   $('[data-dlpath]').addEventListener('click', async () => {
     const p = prompt('Папка для загрузок:', state.hello.download_folder); if (!p) return;
@@ -9013,15 +9552,17 @@ function paintDownloads() {
         <div style="flex:1"><b>${j.file_name || j.name}</b> <span class="chip">${j.status}</span>
         ${raw(j.error ? html` <span class="chip" style="background:#3a1d22;color:#ff9d9d">${j.error}</span>` : '')}</div>
         <span>${fmtSize(j.done)} / ${j.total ? fmtSize(j.total) : '?'}</span>
-        ${raw(j.status === 'done' ? html`<button data-openfolder="${i}">Открыть папку</button>` : '')}
+        ${raw(j.status === 'done' && !isRemoteUI() ? html`<button data-openfolder="${i}">Открыть папку</button>` : '')}
       </div>
       <div class="progress"><i style="width:${j.total ? Math.min(100, j.done / j.total * 100) : 5}%"></i></div>
     </div>`).join('');
-  $$('#dljobs [data-openfolder]').forEach(b => b.addEventListener('click', () => {
+  // Папку открывает демон: адрес file:/// со страницы http:// браузер и окно
+  // программы не открывают, и прежде кнопка молча ничего не делала.
+  $$('#dljobs [data-openfolder]').forEach(b => b.addEventListener('click', async () => {
     const j = state.dlJobs[parseInt(b.dataset.openfolder, 10)];
-    if (!j || !j.path) return;
-    const dir = j.path.substring(0, j.path.lastIndexOf('\\'));
-    if (dir) window.open('file:///' + encodeURI(dir.replace(/\\/g, '/')));
+    if (!j || !j.id) return;
+    try { await api('/api/download?action=reveal&id=' + encodeURIComponent(j.id), { method: 'POST' }); }
+    catch (e) { toast('Папка не открылась: ' + e.message, true); }
   }));
 }
 
@@ -9060,16 +9601,16 @@ function paintSubsBadge() {
 async function subsAction(action, body) {
   return api('/api/subs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ action }, body || {})) });
 }
-async function subsAdd(title, query) {
+async function subsAdd(title, query, dub) {
   const t = String(title || '').trim();
   if (!t) { toast('Нечего отслеживать: пустое название', true); return; }
   const was = subsKnown(t);
   // Разрешение на уведомления спрашивается по нажатию — иначе браузер откажет.
   try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission(); } catch (_) { /* нет уведомлений */ }
   try {
-    await subsAction('add', { title: t, query: query || '' });
+    await subsAction('add', { title: t, query: query || '', dub: dub || '' });
     await loadSubs();
-    toast(was ? 'Уже отслеживается: ' + t : 'Следим за «' + t + '»');
+    toast((was ? 'Уже отслеживается: ' + t : 'Следим за «' + t + '»') + (dub ? ' в озвучке ' + dub : ''));
     if (state.view === 'subs') route();
   } catch (e) { toast('Не удалось подписаться: ' + e.message, true); }
 }
@@ -9117,6 +9658,11 @@ function subsAirLine(s) {
   else if (s.ended) parts.push('сериал завершён');
   return parts.length ? html`<div class="page-sub" style="margin:0">По TMDB: ${parts.join(' · ')}</div>` : '';
 }
+function subsDubOptions(cur) {
+  const list = (dubState.studios || []).slice();
+  if (cur && !list.includes(cur)) list.unshift(cur);
+  return html`<option value="">любая</option>` + list.map(d => html`<option value="${d}"${d === cur ? ' selected' : ''}>${d}</option>`).join('');
+}
 function subsCard(s) {
   const known = s.season ? 'известно: сезон ' + s.season + (s.episode ? ', серия ' + s.episode : '') : 'ещё не проверялась';
   const check = fmtWhen(s.checked);
@@ -9129,6 +9675,8 @@ function subsCard(s) {
       <button data-sub-del class="danger">Снять</button>
     </div>
     <div class="page-sub" style="margin:6px 0 0">Ищу на трекерах: ${s.query || s.title} · ${known}${check ? ' · проверено ' + check : ''}</div>
+    <label class="sub-dub" title="Новой считается серия только в этой озвучке, а VLC и mpv сразу включают её дорожку">Озвучка
+      <select data-sub-dub>${raw(subsDubOptions(s.dub || ''))}</select></label>
     ${raw(s.last_seen ? html`<div class="page-sub" style="margin:0">Последняя находка: ${s.last_seen}</div>` : '')}
     ${raw(subsAirLine(s))}
   </div>`;
@@ -9151,7 +9699,7 @@ function renderSubs(root) {
   paintSubsBody();
   // Список спрашивается у демона, а не берётся из памяти: подписки живут с ним
   // и меняются в том числе пока страница была закрыта.
-  loadSubs().then(paintSubsBody).catch(() => {});
+  Promise.all([loadSubs(), loadDubPrefs()]).then(paintSubsBody).catch(() => {});
 }
 function paintSubsBody() {
   const body = $('#subBody'); if (!body) return;
@@ -9167,15 +9715,37 @@ function paintSubsBody() {
     b('[data-sub-check]', subsCheck);
     b('[data-sub-seen]', () => subsSeen(id));
     b('[data-sub-del]', () => subsRemove(id));
+    const ds = card.querySelector('[data-sub-dub]');
+    if (ds) ds.addEventListener('change', async () => {
+      const s = (state.subs || []).find(x => x.id === id); if (!s) return;
+      await setDubFor(s.title, ds.value);
+      toast(ds.value ? '«' + s.title + '»: жду серии в озвучке ' + ds.value : '«' + s.title + '»: любая озвучка');
+    });
   });
 }
 /* subsArrived — демон нашёл новые серии. Счётчик подписки растёт сразу, чтобы
    вкладка показала это без перезагрузки, а полный список перечитывается только
    тогда, когда открыт раздел подписок. */
+/* Одна и та же находка дважды не объявляется. Ключ — подписка, сезон, серия
+   и что именно случилось (вышла в эфир или появилась раздача). Демон с 2.6
+   сам не повторяется; это страховка — например, после восстановления старой
+   резервной копии подписок или от второго окна программы. */
+const SUBS_SEEN_KEY = 'tc_subs_seen';
+function subsAnnouncedBefore(d) {
+  if (!d.season && !d.episode) return false;
+  const key = [d.id, d.season || 0, d.episode || 0, d.aired ? 'air' : 'rel'].join(':');
+  let list = [];
+  try { list = JSON.parse(localStorage.getItem(SUBS_SEEN_KEY) || '[]'); if (!Array.isArray(list)) list = []; } catch {}
+  if (list.includes(key)) return true;
+  list.push(key);
+  try { localStorage.setItem(SUBS_SEEN_KEY, JSON.stringify(list.slice(-200))); } catch {}
+  return false;
+}
 function subsArrived(d) {
   if (!d || !d.id) return;
   const s = (state.subs || []).find(x => x.id === d.id);
   if (!s) { loadSubs(); return; }
+  if (subsAnnouncedBefore(d)) return;
   s.new_count = (Number(s.new_count) || 0) + (Number(d.count) || 0);
   if (d.season) s.season = d.season;
   if (d.episode) s.episode = d.episode;
@@ -9567,7 +10137,8 @@ function extrasBoot() {
    «Графит» — звёздное небо со звездопадом, «Денди» — пиксельные звёзды,
    «Матрица» — зелёный дождь символов, «Кибер-неон» — сетка до горизонта,
    «Японский сад» — лепестки сакуры, «Девятый вал» — небо мазками Ван Гога
-   над морем Айвазовского.
+   над морем Айвазовского, «Космос» — звёзды в три слоя, комета и планета
+   с кольцами и спутником (туманности — неподвижный слой CSS).
    Анимация запуска — отдельно: у темы есть своя, но в Настройках можно
    поставить любую или случайную. Она играет за окном ожидания, пока раздача
    ищет раздающих, и коротким разгоном при запуске плеера.
@@ -9774,7 +10345,99 @@ BG.sea = {
     drawSea(s, c, t, s.top, 9, 0.5);
   },
 };
-const THEME_BG = { dark: 'sky', oled: 'sky', retro: 'pixel', matrix: 'rain', neon: 'grid', sakura: 'petals', sea: 'sea' };
+/* Космос. Звёзды в три слоя плывут с разной скоростью (параллакс), яркие —
+   с лучами; изредка пролетает комета. Планета с кольцами рисуется один раз
+   во внеэкранный холст, в кадре — только её копия и спутник, который уходит
+   за планету и выходит из-за неё. */
+const STAR_TINT = ['226,232,255', '255,240,220', '200,215,255', '255,225,240'];
+function spacePlanet(R) {
+  // Холст в пикселях экрана: на HiDPI копия не размывается.
+  const S = Math.ceil(R * 5), dpr = Math.min(2, window.devicePixelRatio || 1), cv = document.createElement('canvas');
+  cv.width = cv.height = Math.ceil(S * dpr); cv.S = S;
+  const c = cv.getContext('2d'), cx = S / 2, cy = S / 2, tilt = -0.38;
+  c.scale(dpr, dpr);
+  const ring = (from, to) => {
+    for (let i = 0; i < 7; i++) {
+      c.strokeStyle = 'rgba(' + (i % 2 ? '214,196,150' : '236,220,180') + ',' + (0.16 + 0.07 * (i % 3)) + ')';
+      c.lineWidth = R * 0.07;
+      c.beginPath(); c.ellipse(cx, cy, R * (1.45 + i * 0.1), R * (1.45 + i * 0.1) * 0.28, tilt, from, to); c.stroke();
+    }
+  };
+  ring(Math.PI, Math.PI * 2); // задняя половина кольца — под планетой
+  const g = c.createRadialGradient(cx - R * 0.4, cy - R * 0.45, R * 0.1, cx, cy, R);
+  g.addColorStop(0, '#f6e2b8'); g.addColorStop(0.55, '#c99a63'); g.addColorStop(1, '#3a2614');
+  c.fillStyle = g; c.beginPath(); c.arc(cx, cy, R, 0, 6.283); c.fill();
+  c.save(); c.beginPath(); c.arc(cx, cy, R, 0, 6.283); c.clip();
+  c.translate(cx, cy); c.rotate(tilt);
+  for (let i = -4; i <= 4; i++) { c.fillStyle = 'rgba(' + (i % 2 ? '90,55,25' : '255,235,200') + ',.12)'; c.fillRect(-R, i * R * 0.22 - R * 0.06, R * 2, R * 0.12); }
+  c.restore();
+  // ночная сторона
+  const sh = c.createLinearGradient(cx - R, cy - R, cx + R, cy + R);
+  sh.addColorStop(0.45, 'rgba(5,6,15,0)'); sh.addColorStop(1, 'rgba(5,6,15,.75)');
+  c.fillStyle = sh; c.beginPath(); c.arc(cx, cy, R, 0, 6.283); c.fill();
+  ring(0, Math.PI); // передняя половина — поверх
+  return cv;
+}
+BG.space = {
+  fps: 30,
+  seed(s) {
+    const n = Math.round(Math.min(280, s.w * s.h / 6500));
+    s.stars = Array.from({ length: n }, () => ({ x: Math.random() * s.w, y: Math.random() * s.h, z: Math.random(), tw: Math.random() * 6.28, c: pick(STAR_TINT) }));
+    s.stars.slice(0, 6).forEach(p => { p.z = 1; p.big = true; });
+    s.R = Math.max(26, Math.min(s.w, s.h) * 0.075);
+    s.px = s.w * 0.9; s.py = s.h * 0.8;
+    s.planet = spacePlanet(s.R);
+    s.comet = null; s.next = rnd(4, 12);
+  },
+  draw(s, c, dt, t) {
+    c.clearRect(0, 0, s.w, s.h);
+    for (const p of s.stars) {
+      p.x -= dt * (0.8 + p.z * p.z * 9);
+      if (p.x < -4) { p.x = s.w + 4; p.y = Math.random() * s.h; }
+      p.tw += dt * (0.5 + p.z * 1.7);
+      const a = 0.14 + 0.62 * p.z * (0.62 + 0.38 * Math.sin(p.tw));
+      c.fillStyle = 'rgba(' + p.c + ',' + a.toFixed(3) + ')';
+      c.beginPath(); c.arc(p.x, p.y, 0.35 + p.z * 1.15, 0, 6.283); c.fill();
+      if (p.big) {
+        const L = 5 + 4 * (0.5 + 0.5 * Math.sin(p.tw * 0.7));
+        c.strokeStyle = 'rgba(' + p.c + ',' + (a * 0.55).toFixed(3) + ')'; c.lineWidth = 0.8;
+        c.beginPath(); c.moveTo(p.x - L, p.y); c.lineTo(p.x + L, p.y); c.moveTo(p.x, p.y - L); c.lineTo(p.x, p.y + L); c.stroke();
+      }
+    }
+    // Спутник: эллипс вокруг планеты; верхняя половина пути — за планетой.
+    const ma = t * 0.35, mx = s.px + Math.cos(ma) * s.R * 2.3, my = s.py + Math.sin(ma) * s.R * 0.62;
+    const moon = () => {
+      const g = c.createRadialGradient(mx - 2, my - 2, 0.5, mx, my, s.R * 0.16);
+      g.addColorStop(0, '#f2f4ff'); g.addColorStop(1, '#6c7299');
+      c.fillStyle = g; c.beginPath(); c.arc(mx, my, s.R * 0.16, 0, 6.283); c.fill();
+    };
+    const behind = Math.sin(ma) < 0;
+    if (behind) moon();
+    const S = s.planet.S; c.globalAlpha = 0.8; c.drawImage(s.planet, s.px - S / 2, s.py - S / 2, S, S); c.globalAlpha = 1;
+    if (!behind) moon();
+    // Комета: в среднем раз в 14 с, медленная, с длинным хвостом.
+    if (!s.comet && (s.next -= dt) <= 0) {
+      const ang = rnd(0.15, 0.55) * Math.PI, sp = rnd(120, 240);
+      s.comet = { x: rnd(-0.1, 0.6) * s.w, y: rnd(-40, s.h * 0.25), vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp, life: 0, max: rnd(3.5, 6.5), len: rnd(0.6, 1.1) };
+      s.next = Math.min(40, Math.max(5, -Math.log(1 - Math.random()) * 14));
+    }
+    const k = s.comet;
+    if (k) {
+      k.life += dt; k.x += k.vx * dt; k.y += k.vy * dt;
+      const a = Math.min(1, k.life / 0.6) * Math.min(1, (k.max - k.life) / 0.8);
+      const tx = k.x - k.vx * k.len, ty = k.y - k.vy * k.len;
+      const g = c.createLinearGradient(k.x, k.y, tx, ty);
+      g.addColorStop(0, 'rgba(220,240,255,' + (0.85 * a).toFixed(3) + ')'); g.addColorStop(0.3, 'rgba(139,180,255,' + (0.35 * a).toFixed(3) + ')'); g.addColorStop(1, 'rgba(139,123,255,0)');
+      c.strokeStyle = g; c.lineCap = 'round'; c.lineWidth = 2.6;
+      c.beginPath(); c.moveTo(k.x, k.y); c.lineTo(tx, ty); c.stroke();
+      const h = c.createRadialGradient(k.x, k.y, 0, k.x, k.y, 7);
+      h.addColorStop(0, 'rgba(255,255,255,' + a.toFixed(3) + ')'); h.addColorStop(1, 'rgba(160,200,255,0)');
+      c.fillStyle = h; c.beginPath(); c.arc(k.x, k.y, 7, 0, 6.283); c.fill();
+      if (k.life >= k.max) s.comet = null;
+    }
+  },
+};
+const THEME_BG = { dark: 'sky', oled: 'sky', retro: 'pixel', matrix: 'rain', neon: 'grid', sakura: 'petals', sea: 'sea', space: 'space' };
 
 const fx = { cv: null, ctx: null, raf: 0, mode: '', last: 0, t: 0, s: null, cost: 0 };
 function fxMode() { return THEME_BG[document.documentElement.dataset.theme] || ''; }
@@ -9909,7 +10572,76 @@ LAUNCH.wave = {
     drawSea(o, c, o.tt, o.h * (0.62 - 0.75 * k * k), 14 + v * 2.5, 0.95);
   },
 };
-const LAUNCH_THEME = { matrix: 'matrix', neon: 'neon', sakura: 'sakura', sea: 'wave' };
+/* Солнечная система: восемь планет на наклонных орбитах (внутренние быстрее,
+   как у Кеплера), у Земли — Луна, у Сатурна — кольцо. Планеты за Солнцем
+   рисуются до него, перед — после. При разгоне орбиты сжимаются к Солнцу,
+   оно разгорается — и вспышка. */
+const PLANETS = [
+  { r: 0.15, p: 3.0, s: 2.4, col: ['#e9dccb', '#8d7f72'] },
+  { r: 0.22, p: 4.8, s: 3.8, col: ['#fff0c8', '#c9953f'] },
+  { r: 0.30, p: 7.0, s: 4.0, col: ['#bfe3ff', '#2f6fd6'], moon: true },
+  { r: 0.38, p: 10, s: 3.2, col: ['#ffc3a6', '#c2482a'] },
+  { r: 0.51, p: 17, s: 9.0, col: ['#fbe3c2', '#b8804f'] },
+  { r: 0.64, p: 25, s: 7.4, col: ['#fff1c9', '#c9a55b'], ring: true },
+  { r: 0.77, p: 34, s: 5.2, col: ['#e3fdff', '#5fc4cf'] },
+  { r: 0.89, p: 44, s: 5.0, col: ['#c9d6ff', '#3550d6'] },
+];
+LAUNCH.orbit = {
+  name: 'Солнечная система', burst: 1.6, flash: 'orbit',
+  init(o) {
+    o.st = Array.from({ length: 180 }, () => ({ x: Math.random() * o.w, y: Math.random() * o.h, z: Math.random() }));
+    o.pl = PLANETS.map(p => ({ ...p, a: Math.random() * 6.283 }));
+    o.moon = 0;
+    o.c.fillStyle = '#03040b'; o.c.fillRect(0, 0, o.w, o.h);
+  },
+  draw(o, c, dt, t, v) {
+    const { w, h } = o, cx = w / 2, cy = h / 2, tilt = 0.36;
+    const R = Math.min(w * 0.47, (h * 0.46) / tilt), sc = Math.max(0.7, Math.min(w, h) / 760);
+    const rush = Math.max(0, v - 5);
+    c.fillStyle = 'rgba(3,4,11,' + (rush > 0 ? 0.3 : 0.55) + ')'; c.fillRect(0, 0, w, h);
+    for (const p of o.st) { c.fillStyle = 'rgba(220,228,255,' + (0.15 + p.z * 0.5).toFixed(2) + ')'; c.fillRect(p.x, p.y, 0.6 + p.z, 0.6 + p.z); }
+    const shrink = 1 / (1 + rush * 0.09);
+    c.lineWidth = 1;
+    for (const p of o.pl) {
+      c.strokeStyle = 'rgba(150,160,255,' + (0.1 * shrink).toFixed(3) + ')';
+      c.beginPath(); c.ellipse(cx, cy, p.r * R * shrink, p.r * R * shrink * tilt, 0, 0, 6.283); c.stroke();
+      p.a += dt * (6.283 / p.p) * v * 0.6;
+    }
+    o.moon += dt * 4.2 * v * 0.6;
+    const sunR = (Math.min(w, h) * 0.045 + Math.sin(t * 3) * 0.6) * (1 + rush * 0.07);
+    const planet = p => {
+      const x = cx + Math.cos(p.a) * p.r * R * shrink, y = cy + Math.sin(p.a) * p.r * R * shrink * tilt;
+      const depth = 0.8 + 0.2 * Math.sin(p.a), r = p.s * sc * depth * 1.8;
+      if (p.ring) {
+        c.strokeStyle = 'rgba(230,212,160,.55)'; c.lineWidth = Math.max(1, r * 0.28);
+        c.beginPath(); c.ellipse(x, y, r * 2.1, r * 0.62, -0.25, Math.PI, 6.283); c.stroke();
+      }
+      // Освещённая сторона смотрит на Солнце.
+      const dx = cx - x, dy = cy - y, d = Math.hypot(dx, dy) || 1;
+      const g = c.createRadialGradient(x + (dx / d) * r * 0.45, y + (dy / d) * r * 0.45, r * 0.1, x, y, r);
+      g.addColorStop(0, p.col[0]); g.addColorStop(0.6, p.col[1]); g.addColorStop(1, 'rgba(8,8,20,.95)');
+      c.fillStyle = g; c.beginPath(); c.arc(x, y, r, 0, 6.283); c.fill();
+      if (p.ring) {
+        c.strokeStyle = 'rgba(240,224,180,.7)'; c.lineWidth = Math.max(1, r * 0.28);
+        c.beginPath(); c.ellipse(x, y, r * 2.1, r * 0.62, -0.25, 0, Math.PI); c.stroke();
+      }
+      if (p.moon) {
+        const mx = x + Math.cos(o.moon) * r * 2.6, my = y + Math.sin(o.moon) * r * 1.1;
+        c.fillStyle = '#d9dbe6'; c.beginPath(); c.arc(mx, my, Math.max(1, r * 0.32), 0, 6.283); c.fill();
+      }
+    };
+    // Сначала дальние (верх эллипса), потом Солнце, потом ближние.
+    for (const p of o.pl) if (Math.sin(p.a) < 0) planet(p);
+    const glow = c.createRadialGradient(cx, cy, sunR * 0.2, cx, cy, sunR * 4.2);
+    glow.addColorStop(0, 'rgba(255,214,120,.55)'); glow.addColorStop(0.35, 'rgba(255,150,60,.18)'); glow.addColorStop(1, 'rgba(255,120,40,0)');
+    c.fillStyle = glow; c.beginPath(); c.arc(cx, cy, sunR * 4.2, 0, 6.283); c.fill();
+    const sun = c.createRadialGradient(cx - sunR * 0.3, cy - sunR * 0.3, sunR * 0.1, cx, cy, sunR);
+    sun.addColorStop(0, '#fffbe8'); sun.addColorStop(0.5, '#ffd66b'); sun.addColorStop(1, '#ff8a2a');
+    c.fillStyle = sun; c.beginPath(); c.arc(cx, cy, sunR, 0, 6.283); c.fill();
+    for (const p of o.pl) if (Math.sin(p.a) >= 0) planet(p);
+  },
+};
+const LAUNCH_THEME = { matrix: 'matrix', neon: 'neon', sakura: 'sakura', sea: 'wave', space: 'orbit' };
 function launchPref() { const v = localStorage.getItem(FXL_KEY) || 'auto'; return v === 'auto' || v === 'random' || v === 'off' || LAUNCH[v] ? v : 'auto'; }
 let launchPick = { k: '', at: 0 };
 function launchKind() {
@@ -10086,7 +10818,7 @@ function renderSettings(root) {
       <div id="wfLog" class="mono" style="margin-top:10px; max-height:160px; overflow:auto; white-space:pre-wrap"></div>
     </div>
     <div class="card"><h3>Где хранятся данные</h3>
-      <p class="page-sub">Кэш — постеры, оценки и журнал работы. Потерять его не страшно: постеры и оценки соберутся заново. Поэтому папку кэша можно указать на диск, который очищается при перезагрузке.</p>
+      <p class="page-sub">Кэш — постеры, оценки, журнал работы и временные файлы TorrServer и плееров (подпапка tc-temp — вместо системного %TEMP% на диске C:; залежавшееся дольше суток удаляется при запуске). Потерять его не страшно: постеры и оценки соберутся заново. Поэтому папку кэша можно указать на диск, который очищается при перезагрузке.</p>
       <div class="row wrap">
         <input id="cfPath" value="${state.hello.cache_folder || ''}" style="flex:2">
         <button id="cfBrowse">Обзор</button>
@@ -10132,10 +10864,16 @@ function renderSettings(root) {
       <p class="page-sub">Кнопка 🌓 в шапке и клавиша T перебирают темы по кругу.</p>
       <label class="check" title="Звездопад на фоне «Графита», пиксельные звёзды «Денди», варп-прыжок при запуске просмотра"><input type="checkbox" id="fxToggle" ${localStorage.getItem('tc_fx') === '0' ? '' : 'checked'}> Живой фон темы (звёзды, дождь символов, лепестки, море)</label>
       <div class="row wrap" style="margin-top:8px; align-items:center; gap:8px"><span>Анимация запуска просмотра:</span>${raw(launchSelectHtml())}</div>
+      <div class="row wrap" style="margin-top:8px; align-items:center; gap:8px"><label class="check" style="margin:0" title="Солнечная система, пока интерфейс загружается"><input type="checkbox" id="splashToggle" ${localStorage.getItem('tc_splash') === '0' ? '' : 'checked'}> Заставка при запуске (Солнечная система)</label><button id="splashTry" type="button">Показать</button></div>
     </div>
     <div class="card" id="remoteCard"><h3>Доступ с телефона</h3>
       <p class="page-sub">Откройте TorrClient на телефоне в той же Wi-Fi-сети: наведите камеру на QR-код или введите адрес и PIN. С телефона можно искать, добавлять раздачи и запускать просмотр на компьютере.</p>
       <div id="remoteBox"><div class="hint">Загрузка…</div></div>
+    </div>
+    <div class="card"><h3>Слабые раздачи</h3>
+      <p class="page-sub">Красная полоска внизу постера, в окне ожидания и в «Загрузках» — раздача, скорее всего, не запустится (нет сидов или пиров, данные стоят), жёлтая — будет тормозить. Усиление добавляет раздаче публичные трекеры, а сервер настраивает под слабые раздачи: больше соединений, кэш, чтение вперёд, ретрекеры.</p>
+      <label class="check" style="margin:0"><input type="checkbox" id="autoBoost" ${autoBoostOn() ? 'checked' : ''}> Усиливать слабые раздачи сами: трекеры — сразу, настройки сервера — только перед открытием плеера и когда больше ничего не играет</label>
+      <div class="row wrap" style="margin-top:8px; align-items:center; gap:8px"><button id="boostTune" type="button">Оптимизировать сервер</button><span id="boostOut" class="page-sub" style="margin:0"></span></div>
     </div>
     <div class="card"><h3>Автооткрытие и встроенные</h3>
       <label style="margin:0"><input type="checkbox" id="autoOpen" ${localStorage.getItem('tc_autoopen') !== '0' ? 'checked' : ''}> Автоматически открывать UI после добавления торрента</label>
@@ -10179,6 +10917,23 @@ function renderSettings(root) {
   $('#npAdd').addEventListener('click', addProfile);
   { const fxt = $('#fxToggle'); if (fxt) fxt.addEventListener('change', () => { savePref('tc_fx', fxt.checked ? '1' : '0'); fxApply(); }); }
   bindLaunchSelect();
+  { const st = $('#splashToggle'); if (st) st.addEventListener('change', () => savePref('tc_splash', st.checked ? '1' : '0')); }
+  { const sb = $('#splashTry'); if (sb) sb.addEventListener('click', () => splashPreview()); }
+  { const ab = $('#autoBoost'); if (ab) ab.addEventListener('change', () => { savePref(AUTOBOOST_KEY, ab.checked ? '1' : '0'); toast(ab.checked ? 'Слабые раздачи усиливаются сами' : 'Автоусиление выключено — кнопка «⚡ Усилить» остаётся'); }); }
+  { const bt = $('#boostTune'), out = $('#boostOut');
+    if (bt) bt.addEventListener('click', async () => {
+      bt.disabled = true; out.textContent = 'Смотрю настройки сервера…';
+      try {
+        const plan = await api('/api/boost', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dry: true }) });
+        const tips = plan.notes && plan.notes.length ? ' Советы: ' + plan.notes.join('; ') + '.' : '';
+        if (!plan.changes || !plan.changes.length) { out.textContent = 'Настройки уже подходят для слабых раздач.' + tips; return; }
+        if (!confirm('Сервер изменит: ' + plan.changes.join('; ') + '.\n\nTorrServer перезапустит торрент-клиент — идущий показ прервётся на несколько секунд. Применить?')) { out.textContent = 'Можно изменить: ' + plan.changes.join('; ') + '.' + tips; return; }
+        const j = await api('/api/boost', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ settings: true }) });
+        out.textContent = (j.changes && j.changes.length ? 'Готово: ' + j.changes.join('; ') + '.' : 'Ничего не изменилось.') + (j.notes && j.notes.length ? ' ' + j.notes.join('; ') + '.' : '');
+        state.cache = null;
+      } catch (e) { out.textContent = 'Не удалось: ' + e.message; }
+      finally { bt.disabled = false; }
+    }); }
   $('#wfReg').addEventListener('click', async () => {
     try { await api('/api/reg?action=install', { method: 'POST' }); toast('Протокол magnet:// зарегистрирован. Проверьте, что TorrClient — браузер по умолчанию для magnet.'); renderServerStatus(); } catch (e) { toast(e.message, true); }
   });
@@ -10219,7 +10974,7 @@ function renderSettings(root) {
   // настройки, поэтому отдельная ветка на каждую папку ничего не добавляла бы,
   // кроме повода забыть про новую.
   $('#wfBrowse').addEventListener('click', () => setFolderFromPrompt('watch', 'Папка для watch (.torrent):'));
-  $('#cfBrowse').addEventListener('click', () => setFolderFromPrompt('cache', 'Папка кэша (постеры, оценки, журнал):'));
+  $('#cfBrowse').addEventListener('click', () => setFolderFromPrompt('cache', 'Папка кэша (постеры, оценки, журнал, временные файлы):'));
   $('#dfBrowse').addEventListener('click', () => setFolderFromPrompt('data', 'Папка постоянных данных (отметки просмотра, избранное):'));
   hookFolderFix(root);
   const so = $('#setOpenTs'); if (so) so.addEventListener('click', openServerInBrowser);

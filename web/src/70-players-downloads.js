@@ -173,18 +173,84 @@ async function pollTorrents() {
   await paintCacheCard(list);
 }
 
-/* Сводка: суммарные скорости, объёмы и настройки кэша самого сервера. Настройки
-   спрашиваются один раз — они меняются редко. */
+/* ---------- инфографика загрузок ----------
+   История скорости собирается из тех же снимков списка, что приходят раз в
+   две секунды, — ни одного лишнего запроса. Общая скорость — две минуты
+   (60 точек), у каждой раздачи — последние 30 точек. По ним же видно, какая
+   раздача «стоит»: её строка подсвечивается красным, рядом — «⚡ Усилить». */
+const DL_HIST_N = 60;
+const dlHist = { at: 0, down: [], up: [], per: new Map() };
+let dlLastList = [];
+let dlBoostPlan = null;
+function dlSample(list) {
+  const now = Date.now();
+  dlLastList = list;
+  if (now - dlHist.at < 900) return; // лента и опрос вместе не удваивают точки
+  dlHist.at = now;
+  const sum = k => list.reduce((n, t) => n + (Number(t[k]) || 0), 0);
+  dlHist.down.push(sum('download_speed')); dlHist.up.push(sum('upload_speed'));
+  if (dlHist.down.length > DL_HIST_N) { dlHist.down.shift(); dlHist.up.shift(); }
+  const seen = new Set();
+  list.forEach(t => {
+    seen.add(t.hash);
+    let p = dlHist.per.get(t.hash);
+    if (!p) { p = { sp: [], first: now, moved: now, got: 0 }; dlHist.per.set(t.hash, p); }
+    p.sp.push(Number(t.download_speed) || 0); if (p.sp.length > 30) p.sp.shift();
+    const got = (Number(t.loaded_size) || 0) + (Number(t.preloaded_bytes) || 0);
+    if (got > p.got) { p.got = got; p.moved = now; }
+  });
+  for (const h of [...dlHist.per.keys()]) if (!seen.has(h)) dlHist.per.delete(h);
+}
+// sparkPath — линия по точкам в прямоугольнике w×h (максимум — верх).
+function sparkPath(vals, w, h, max) {
+  const n = vals.length;
+  if (n < 2) return '';
+  return vals.map((v, i) => (i ? 'L' : 'M') + ((i / (n - 1)) * w).toFixed(1) + ' ' + (h - 1 - (Math.min(v, max) / max) * (h - 4)).toFixed(1)).join(' ');
+}
+function sparkSvg(vals, w, h) {
+  const max = Math.max(1, ...vals);
+  const d = sparkPath(vals, w, h, max);
+  return `<svg class="spark" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" preserveAspectRatio="none" aria-hidden="true">${d ? `<path class="sp-area" d="${d} L${w} ${h} L0 ${h} Z"/><path class="sp-line" d="${d}"/>` : ''}</svg>`;
+}
+function speedChartSvg(down, up) {
+  const W = 600, H = 96;
+  const max = Math.max(64 * 1024, ...down, ...up);
+  const dd = sparkPath(down, W, H, max), du = sparkPath(up, W, H, max);
+  const grid = [0.25, 0.5, 0.75].map(k => `<line x1="0" x2="${W}" y1="${(H * k).toFixed(1)}" y2="${(H * k).toFixed(1)}"/>`).join('');
+  return `<svg class="dl-chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Скорость за последние две минуты"><g class="dc-grid">${grid}</g>${dd ? `<path class="dc-area" d="${dd} L${W} ${H} L0 ${H} Z"/><path class="dc-down" d="${dd}"/>` : ''}${du ? `<path class="dc-up" d="${du}"/>` : ''}</svg>`;
+}
+/* dlRowHealth — состояние раздачи на сервере. Тревога — только у нужной
+   раздачи: её смотрят или она подгружается. Раздача, которую никто не
+   смотрит, без скорости — это норма, а не поломка. */
+function dlRowHealth(t) {
+  const p = dlHist.per.get(t.hash) || { first: Date.now(), moved: Date.now() };
+  const stat = Number(t.stat);
+  const playing = (state.now || []).some(x => x && x.hash === t.hash);
+  const sp = Number(t.download_speed) || 0;
+  if (!(stat === 1 || stat === 2 || playing)) return sp > 0 ? { level: 'ok', reason: 'качается' } : { level: 'idle', reason: 'ждёт: сейчас её никто не смотрит' };
+  const h = liveHealth({ age: Date.now() - p.first, stall: Date.now() - p.moved, seeds: t.connected_seeders, peers: t.active_peers, all: t.total_peers, sp });
+  return h.level === 'ok' ? { level: 'ok', reason: sp > 0 ? 'качается' : 'подключена' } : h;
+}
+const DL_LEVELS = [['ok', 'качаются'], ['idle', 'ждут'], ['weak', 'медленно'], ['bad', 'стоят']];
+
+/* Сводка: график скорости, раздачи по состояниям, суммарные цифры и
+   настройки кэша самого сервера. Настройки спрашиваются один раз — они
+   меняются редко. */
 async function paintCacheCard(list) {
   const box = $('#dlSummary');
   if (!box) return;
   const sum = k => list.reduce((n, t) => n + (Number(t[k]) || 0), 0);
+  const down = sum('download_speed'), up = sum('upload_speed');
+  const peak = Math.max(0, ...dlHist.down);
+  const avg = dlHist.down.length ? dlHist.down.reduce((a, b) => a + b, 0) / dlHist.down.length : 0;
+  const counts = { ok: 0, idle: 0, weak: 0, bad: 0 };
+  list.forEach(t => { counts[dlRowHealth(t).level]++; });
   const bits = [
-    ['↓ ' + fmtSpeed(sum('download_speed')), 'суммарная скорость загрузки'],
-    ['↑ ' + fmtSpeed(sum('upload_speed')), 'суммарная скорость отдачи'],
     ['раздач: ' + list.length, 'раздач на сервере'],
     ['подгружено: ' + fmtSize(sum('preloaded_bytes')), 'готово к показу, лежит в кэше'],
     ['прочитано: ' + fmtSize(sum('bytes_read')), 'столько прочитал плеер'],
+    ['пик: ' + fmtSpeed(peak), 'самая высокая скорость за две минуты'],
+    ['в среднем: ' + fmtSpeed(avg), 'средняя скорость за две минуты'],
   ];
   /* Сводка пишется сразу, а настройки сервера дописываются, когда придут: ждать
      их перед первой отрисовкой — значит показывать пустое место, пока идёт
@@ -197,10 +263,26 @@ async function paintCacheCard(list) {
     if (c.PreloadCache) cache.push('предзагрузка ' + c.PreloadCache + '%' + (preBytes ? ' (' + fmtSize(preBytes) + ')' : ''));
     if (c.ReaderReadAHead) cache.push('чтение вперёд ' + c.ReaderReadAHead + '%');
     if (c.ConnectionsLimit) cache.push('соединений ' + c.ConnectionsLimit);
-    box.innerHTML = `<div class="row wrap stats-row">`
-      + bits.map(([v, tip]) => html`<span class="stat" title="${tip}">${v}</span>`).join('')
-      + `</div>`
-      + (cache.length ? html`<div class="page-sub" style="margin-top:8px">Настройки сервера: ${cache.join(' · ')}</div>` : '');
+    const total = list.length || 1;
+    const seg = DL_LEVELS.filter(([k]) => counts[k]).map(([k, l]) => html`<i class="ds-${k}" style="flex:${counts[k]}" title="${l}: ${counts[k]}"></i>`).join('');
+    const legend = DL_LEVELS.filter(([k]) => counts[k]).map(([k, l]) => html`<span class="dl-lg"><i class="ds-${k}"></i>${l} ${counts[k]}</span>`).join('');
+    const plan = dlBoostPlan && dlBoostPlan.changes && dlBoostPlan.changes.length ? dlBoostPlan : null;
+    box.innerHTML = html`<div class="dl-dash">
+        <div class="dl-speed">
+          <div class="dl-now"><b class="dl-down">↓ ${fmtSpeed(down)}</b><span class="dl-up">↑ ${fmtSpeed(up)}</span></div>
+          ${raw(speedChartSvg(dlHist.down, dlHist.up))}
+          <div class="dl-axis"><span>2 минуты назад</span><span>сейчас</span></div>
+        </div>
+        <div class="dl-mix">
+          <div class="dl-mix-h">Раздачи на сервере</div>
+          ${raw(list.length ? html`<div class="dl-stack" aria-label="Раздачи по состоянию">${raw(seg)}</div><div class="dl-legend">${raw(legend)}</div>` : '<div class="page-sub">Раздач нет</div>')}
+          ${raw(counts.bad ? html`<div class="dl-alert">${counts.bad} ${plural(counts.bad, 'раздача стоит', 'раздачи стоят', 'раздач стоят')}: нет пиров или данные не идут. Нажмите «⚡» в строке — добавятся трекеры.</div>` : '')}
+        </div>
+      </div>`
+      + `<div class="row wrap stats-row">` + bits.map(([v, tip]) => html`<span class="stat" title="${tip}">${v}</span>`).join('') + `</div>`
+      + (cache.length ? html`<div class="page-sub" style="margin-top:8px">Настройки сервера: ${cache.join(' · ')}</div>` : '')
+      + (plan ? html`<div class="dl-tune"><span>Сервер можно настроить для слабых раздач: ${plan.changes.join('; ')}.</span><button data-dl-tune title="Сервер перезапустит торрент-клиент: идущий показ прервётся на несколько секунд">⚡ Оптимизировать</button></div>` : '')
+      + (dlBoostPlan && dlBoostPlan.notes && dlBoostPlan.notes.length ? html`<div class="page-sub" style="margin-top:6px">Советы: ${dlBoostPlan.notes.join('; ')}</div>` : '');
   };
   render();
   if (state.cache == null) {
@@ -210,6 +292,34 @@ async function paintCacheCard(list) {
     if (state.cache) render();
   }
 }
+/* dlLoadPlan — что поправил бы «Оптимизировать» (ничего не меняя). */
+function dlLoadPlan() {
+  api('/api/boost', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dry: true }) })
+    .then(j => { dlBoostPlan = j; if ($('#dlSummary')) paintCacheCard(dlLastList); })
+    .catch(() => { dlBoostPlan = null; });
+}
+function bindDownloadsBoost() {
+  const sum = $('#dlSummary');
+  if (sum) sum.addEventListener('click', async e => {
+    const b = e.target.closest('[data-dl-tune]'); if (!b) return;
+    if (streamsBusy('') && !confirm('Сейчас идёт показ. Сервер перезапустит торрент-клиент, и показ прервётся на несколько секунд. Продолжить?')) return;
+    b.disabled = true; b.textContent = 'Настраиваю…';
+    try {
+      const j = await api('/api/boost', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ settings: true }) });
+      toast(j.changes && j.changes.length ? 'Сервер настроен: ' + j.changes.join('; ') : 'Настройки уже подходят');
+      state.cache = null; dlLoadPlan();
+    } catch (err) { toast('Не удалось настроить сервер: ' + err.message, true); b.disabled = false; b.textContent = '⚡ Оптимизировать'; }
+  });
+  const rows = $('#dlTorrents');
+  if (rows) rows.addEventListener('click', async e => {
+    const b = e.target.closest('[data-boost-row]'); if (!b) return;
+    const t = dlLastList.find(x => x.hash === b.dataset.boostRow); if (!t) return;
+    b.disabled = true;
+    try { const j = await boostRequest(t, false); boostMemoOf(t.hash).trackersAt = Date.now(); toast('«' + (t.title || t.hash).slice(0, 40) + '»: ' + boostSummary(j, false)); }
+    catch (err) { toast('Усилить не удалось: ' + err.message, true); }
+    finally { b.disabled = false; }
+  });
+}
 
 /* Строки раздач обновляются на месте: перерисовка всего списка каждые три
    секунды сбрасывала бы прокрутку, а раздачи с нулевой скоростью прыгали бы
@@ -217,6 +327,7 @@ async function paintCacheCard(list) {
 function paintTorrentRows(list) {
   const box = $('#dlTorrents');
   if (!box) return;
+  dlSample(list);
   const rows = list.map(t => {
     const total = Number(t.torrent_size) || 0;
     const loaded = Number(t.loaded_size) || 0;
@@ -231,10 +342,10 @@ function paintTorrentRows(list) {
     box.innerHTML = rows.length
       ? `<div class="trow thead"><div>Раздача</div><div>Подгрузка</div><div>Размер</div><div>↓</div><div>↑</div><div>Сиды/пиры</div><div>В кэше</div><div>Прочитано</div></div>`
         + rows.map(r => html`<div class="trow" data-th="${r.t.hash}">
-          <div class="tname" title="${r.t.title || r.t.hash}"><span class="tlabel">${r.t.title || r.t.hash}</span><span class="chip tstat"></span></div>
+          <div class="tname" title="${r.t.title || r.t.hash}"><span class="hdot" data-f="hdot"></span><span class="tlabel">${r.t.title || r.t.hash}</span><span class="chip tstat"></span><button class="tboost hidden" data-boost-row="${r.t.hash}" title="Добавить раздаче публичные трекеры — больше шансов найти пиров">⚡</button></div>
           <div><div class="progress"><i data-f="bar"></i></div></div>
           <div class="tcell" data-f="size"></div>
-          <div class="tcell" data-f="dl"></div>
+          <div class="tcell tdl"><span data-f="dl"></span><span class="tspark" data-f="spark"></span></div>
           <div class="tcell" data-f="ul"></div>
           <div class="tcell" data-f="peers"></div>
           <div class="tcell" data-f="pre"></div>
@@ -261,6 +372,15 @@ function paintTorrentRows(list) {
       st.title = r.part > 0 ? 'подгружено ' + Math.round(r.part * 100) + '%' : '';
     }
     row.classList.toggle('busy', r.speed > 0);
+    const h = dlRowHealth(r.t);
+    row.classList.toggle('h-bad', h.level === 'bad');
+    row.classList.toggle('h-weak', h.level === 'weak');
+    const dot = row.querySelector('[data-f="hdot"]');
+    if (dot) { dot.className = 'hdot hd-' + h.level; dot.title = h.reason; }
+    const bb = row.querySelector('[data-boost-row]'); if (bb) bb.classList.toggle('hidden', !(h.level === 'bad' || h.level === 'weak'));
+    const sp = row.querySelector('[data-f="spark"]');
+    const hist = dlHist.per.get(r.t.hash);
+    if (sp && hist) sp.innerHTML = sparkSvg(hist.sp, 64, 18);
   });
 }
 function renderDownloads(root) {
@@ -277,7 +397,9 @@ function renderDownloads(root) {
     <h2 class="sec-h">Сохранение на диск</h2>
     <div id="dljobs"></div>`;
   loadDownloads().then(j => { state.dlJobs = j.jobs; $('#dlPath').textContent = j.folder || state.hello.download_folder || '—'; paintDownloads(); });
-  $('[data-act="dlrefresh"]').addEventListener('click', () => { state.cache = null; dlRowsKey = ''; pollDownloads(); });
+  $('[data-act="dlrefresh"]').addEventListener('click', () => { state.cache = null; dlRowsKey = ''; pollDownloads(); dlLoadPlan(); });
+  bindDownloadsBoost();
+  dlLoadPlan();
   pollDownloads();
   $('[data-dlpath]').addEventListener('click', async () => {
     const p = prompt('Папка для загрузок:', state.hello.download_folder); if (!p) return;
@@ -298,15 +420,17 @@ function paintDownloads() {
         <div style="flex:1"><b>${j.file_name || j.name}</b> <span class="chip">${j.status}</span>
         ${raw(j.error ? html` <span class="chip" style="background:#3a1d22;color:#ff9d9d">${j.error}</span>` : '')}</div>
         <span>${fmtSize(j.done)} / ${j.total ? fmtSize(j.total) : '?'}</span>
-        ${raw(j.status === 'done' ? html`<button data-openfolder="${i}">Открыть папку</button>` : '')}
+        ${raw(j.status === 'done' && !isRemoteUI() ? html`<button data-openfolder="${i}">Открыть папку</button>` : '')}
       </div>
       <div class="progress"><i style="width:${j.total ? Math.min(100, j.done / j.total * 100) : 5}%"></i></div>
     </div>`).join('');
-  $$('#dljobs [data-openfolder]').forEach(b => b.addEventListener('click', () => {
+  // Папку открывает демон: адрес file:/// со страницы http:// браузер и окно
+  // программы не открывают, и прежде кнопка молча ничего не делала.
+  $$('#dljobs [data-openfolder]').forEach(b => b.addEventListener('click', async () => {
     const j = state.dlJobs[parseInt(b.dataset.openfolder, 10)];
-    if (!j || !j.path) return;
-    const dir = j.path.substring(0, j.path.lastIndexOf('\\'));
-    if (dir) window.open('file:///' + encodeURI(dir.replace(/\\/g, '/')));
+    if (!j || !j.id) return;
+    try { await api('/api/download?action=reveal&id=' + encodeURIComponent(j.id), { method: 'POST' }); }
+    catch (e) { toast('Папка не открылась: ' + e.message, true); }
   }));
 }
 
@@ -345,16 +469,16 @@ function paintSubsBadge() {
 async function subsAction(action, body) {
   return api('/api/subs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ action }, body || {})) });
 }
-async function subsAdd(title, query) {
+async function subsAdd(title, query, dub) {
   const t = String(title || '').trim();
   if (!t) { toast('Нечего отслеживать: пустое название', true); return; }
   const was = subsKnown(t);
   // Разрешение на уведомления спрашивается по нажатию — иначе браузер откажет.
   try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission(); } catch (_) { /* нет уведомлений */ }
   try {
-    await subsAction('add', { title: t, query: query || '' });
+    await subsAction('add', { title: t, query: query || '', dub: dub || '' });
     await loadSubs();
-    toast(was ? 'Уже отслеживается: ' + t : 'Следим за «' + t + '»');
+    toast((was ? 'Уже отслеживается: ' + t : 'Следим за «' + t + '»') + (dub ? ' в озвучке ' + dub : ''));
     if (state.view === 'subs') route();
   } catch (e) { toast('Не удалось подписаться: ' + e.message, true); }
 }
@@ -402,6 +526,11 @@ function subsAirLine(s) {
   else if (s.ended) parts.push('сериал завершён');
   return parts.length ? html`<div class="page-sub" style="margin:0">По TMDB: ${parts.join(' · ')}</div>` : '';
 }
+function subsDubOptions(cur) {
+  const list = (dubState.studios || []).slice();
+  if (cur && !list.includes(cur)) list.unshift(cur);
+  return html`<option value="">любая</option>` + list.map(d => html`<option value="${d}"${d === cur ? ' selected' : ''}>${d}</option>`).join('');
+}
 function subsCard(s) {
   const known = s.season ? 'известно: сезон ' + s.season + (s.episode ? ', серия ' + s.episode : '') : 'ещё не проверялась';
   const check = fmtWhen(s.checked);
@@ -414,6 +543,8 @@ function subsCard(s) {
       <button data-sub-del class="danger">Снять</button>
     </div>
     <div class="page-sub" style="margin:6px 0 0">Ищу на трекерах: ${s.query || s.title} · ${known}${check ? ' · проверено ' + check : ''}</div>
+    <label class="sub-dub" title="Новой считается серия только в этой озвучке, а VLC и mpv сразу включают её дорожку">Озвучка
+      <select data-sub-dub>${raw(subsDubOptions(s.dub || ''))}</select></label>
     ${raw(s.last_seen ? html`<div class="page-sub" style="margin:0">Последняя находка: ${s.last_seen}</div>` : '')}
     ${raw(subsAirLine(s))}
   </div>`;

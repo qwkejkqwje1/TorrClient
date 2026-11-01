@@ -131,6 +131,11 @@ var (
 	kzTitleRe = regexp.MustCompile(`(?s)<a href="(/details\.php\?id=\d+)"[^>]*>(.*?)</a>`)
 	// Дата заливки: «05.08.2026 в 21:08».
 	kzDateRe = regexp.MustCompile(`(\d{2}\.\d{2}\.\d{4}) в \d{2}:\d{2}`)
+	// Свежие раздачи Кинозал датирует словами: «сегодня в 00:57», «вчера в
+	// 20:30». Без этой записи у раздач последних двух дней даты не было вовсе.
+	kzRelDateRe = regexp.MustCompile(`(сегодня|вчера) в \d{2}:\d{2}`)
+	// Раздел раздачи — картинка в первой ячейке: /pic/cat/18.gif.
+	kzCatRe = regexp.MustCompile(`/pic/cat/(\d+)\.gif`)
 	// Размер опознаётся по единице измерения, а не по классу ячейки: рядом стоят
 	// ячейки с тем же классом s — число комментариев и дата.
 	kzSizeRe = regexp.MustCompile(`([\d.,]+)\s*(ТБ|ГБ|МБ|КБ|TB|GB|MB|KB)`)
@@ -206,7 +211,12 @@ func kinozalExtraHosts() []string {
 // fetchKinozalFrom — перебор адресов зеркал. Вынесено отдельно, чтобы путь
 // отказа был проверяем тестом без обращения к сети.
 func (c *Comp) fetchKinozalFrom(q string, page int, bases []string) ([]rutorItem, error) {
-	suffix := fmt.Sprintf(kinozalSearchPath, url.QueryEscape(q), page)
+	return c.fetchKinozalPath(fmt.Sprintf(kinozalSearchPath, url.QueryEscape(q), page), bases)
+}
+
+// fetchKinozalPath — тот же перебор зеркал для любого адреса выдачи: поиска по
+// запросу или обзора раздела (ТОП суток, «Популярное»).
+func (c *Comp) fetchKinozalPath(suffix string, bases []string) ([]rutorItem, error) {
 	var lastErr error
 	tried := 0
 	for _, base := range bases {
@@ -237,6 +247,113 @@ func (c *Comp) fetchKinozalFrom(q string, page int, bases []string) ([]rutorItem
 	return nil, fmt.Errorf("кинозал: ни одно зеркало не отдало выдачу (проверено адресов: %d; последняя причина: %v)", tried, lastErr)
 }
 
+// kinozalBrowseFmt — обзор раздела без запроса. Параметры сняты с формы поиска
+// живой страницы (select name=c/w/t/f): c — раздел (1002 — все фильмы, 1001 —
+// все сериалы, 1003 — все мультфильмы), w — срок (1 — сегодня, 2 — вчера,
+// 3 — за три дня, 4 — за неделю, 0 — за всё время), t=1 — по сидам, f=0 — по
+// убыванию. Проверено 01.11.2026: выдача идёт по сидам, срок соблюдается.
+const kinozalBrowseFmt = "/browse.php?s=&g=0&c=%d&v=0&d=0&w=%d&t=1&f=0&page=%d"
+
+// Сроки обзора Кинозала (параметр w).
+const (
+	kzAnyTime   = 0
+	kzToday     = 1
+	kzYesterday = 2
+	kzWeek      = 4
+)
+
+// kinozalAdultCat — «Кино - Эротика»: в ТОП и «Популярное» не идёт.
+const kinozalAdultCat = 16
+
+// fetchKinozalBrowse — раздел Кинозала по сидам за срок when. Ответ кэшируется
+// так же, как поиск: ТОП и «Популярное» открывают часто, а выдача меняется
+// медленно.
+func (c *Comp) fetchKinozalBrowse(cat, when, page int) ([]rutorItem, error) {
+	key := fmt.Sprintf("browse\x00%d\x00%d\x00%d", cat, when, page)
+	if items, ok := kinozalSearch.get(key); ok {
+		return items, nil
+	}
+	last, _ := kinozalLastGood.Load().(string)
+	officialOnly := false
+	if cur := curCfg(); cur != nil {
+		officialOnly = cur.KinozalOfficialOnly
+	}
+	items, err := c.fetchKinozalPath(fmt.Sprintf(kinozalBrowseFmt, cat, when, page), kinozalOrder(kinozalExtraHosts(), last, officialOnly))
+	if err != nil {
+		return nil, err
+	}
+	kept := dropKinozalAdult(items)
+	kinozalSearch.put(key, kept)
+	return kept, nil
+}
+
+// dropKinozalAdult убирает раздачи раздела «Эротика»: обзор «все фильмы»
+// включает и его, а ТОП и «Популярное» видны всем, кто открыл Главную.
+func dropKinozalAdult(items []rutorItem) []rutorItem {
+	kept := items[:0:0]
+	for _, it := range items {
+		if it.Cat != kinozalAdultCat {
+			kept = append(kept, it)
+		}
+	}
+	return kept
+}
+
+// kinozalCatForRutor переводит категорию rutor в раздел Кинозала. Ноль — все
+// разделы.
+func kinozalCatForRutor(cat int) int {
+	switch cat {
+	case 1:
+		return 1002 // зарубежные фильмы — все фильмы
+	case 5:
+		return 10 // «Кино - Наше Кино»
+	case 4:
+		return 46 // «Сериал - Буржуйский»
+	case 16:
+		return 45 // «Сериал - Русский»
+	case 7:
+		return 1003 // все мультфильмы
+	case 10:
+		return 20 // «Мульт - Аниме»
+	case 12:
+		return 18 // «Кино - Документальный»
+	case 6:
+		return 49 // «Кино - Передачи / ТВ-шоу»
+	case 2:
+		return 1004 // вся музыка
+	case 9:
+		return 32 // «Другое - Программы»
+	case 8:
+		return 23 // «Другое - Игры»
+	case 11:
+		return 41 // «Другое - Библиотека»
+	}
+	return 0
+}
+
+// kinozalCatForSection — раздел Кинозала для раздела rutor (/kino, /seriali…).
+func kinozalCatForSection(sec string) int {
+	switch sec {
+	case "kino":
+		return 1002
+	case "seriali":
+		return 1001
+	case "multiki":
+		return 1003
+	case "anime":
+		return 20
+	case "audio":
+		return 1004
+	case "soft":
+		return 32
+	case "nauchno_popularnoe", "nauka":
+		return 18
+	case "tv":
+		return 49
+	}
+	return 0
+}
+
 // parseKinozalRows разбирает строки выдачи Кинозала.
 func parseKinozalRows(doc, base string) []rutorItem {
 	var out []rutorItem
@@ -251,6 +368,12 @@ func parseKinozalRows(doc, base string) []rutorItem {
 }
 
 func parseKinozalRow(row, base string) rutorItem {
+	return parseKinozalRowAt(row, base, time.Now())
+}
+
+// parseKinozalRowAt — разбор строки с явным «сейчас»: «сегодня» и «вчера»
+// переводятся в дату относительно него (проверяемо тестом).
+func parseKinozalRowAt(row, base string, now time.Time) rutorItem {
 	var it rutorItem
 	if m := kzTitleRe.FindStringSubmatch(row); len(m) >= 3 {
 		it.Link = base + m[1]
@@ -258,6 +381,15 @@ func parseKinozalRow(row, base string) rutorItem {
 	}
 	if m := kzDateRe.FindStringSubmatch(row); len(m) == 2 {
 		it.Date = m[1]
+	} else if m := kzRelDateRe.FindStringSubmatch(row); len(m) == 2 {
+		d := now
+		if m[1] == "вчера" {
+			d = d.AddDate(0, 0, -1)
+		}
+		it.Date = d.Format("02.01.2006")
+	}
+	if m := kzCatRe.FindStringSubmatch(row); len(m) == 2 {
+		it.Cat = atoiSafe(m[1])
 	}
 	if m := kzSizeCellRe.FindStringSubmatch(row); len(m) == 3 {
 		it.Size = strings.ReplaceAll(m[1], ",", ".") + " " + m[2]

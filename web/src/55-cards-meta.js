@@ -10,12 +10,18 @@ function resultRow(r, ix) {
   if (r.seed != null) mb.push('⬆ ' + r.seed);
   if (r.peer != null) mb.push('👥 ' + r.peer);
   const rq = rateRelease(r);
+  const card = resultOpensCard(r);
+  // Полоска внизу плитки: красная — раздача, скорее всего, не запустится,
+  // жёлтая — запустится медленно. Причина — в подсказке.
+  const hl = healthOf(r);
+  const hbar = hl.level === 'bad' || hl.level === 'weak'
+    ? html`<span class="hbar h-${hl.level}" title="${(hl.level === 'bad' ? 'Слабая раздача: ' : 'Может тормозить: ') + hl.reasons.join('; ')}"></span>` : '';
   return html`
-  <div class="tile result" data-ix="${ix}">
+  <div class="tile result${hl.level === 'bad' ? ' is-dead' : ''}" data-ix="${ix}">
     <div class="result-poster">
       ${raw(PH_SVG.replace('class="ph"', 'class="ph ' + (r.poster ? 'hidden' : '') + '"'))}
       ${raw(r.poster ? html`<img src="${pimg(r.poster)}" loading="lazy" onerror="var p=this.parentElement;this.remove();p.querySelector('svg').classList.remove('hidden')">` : '')}
-      <button class="play-ov" data-sa="play" title="${r.provider === 'top24' || r.provider === 'topcat' ? 'Смотреть' : 'Открыть карточку фильма'}"><span class="tri"></span></button>
+      <button class="play-ov" data-sa="play" title="${card ? 'Открыть карточку фильма' : 'Смотреть'}"><span class="tri"></span></button>
       <button class="fav-ov" data-sa="fav" title="В избранное">♥</button>
       <div class="badges">
         ${raw(q ? html`<span class="chip ${q}">${q === 'q2160' ? '4K' : '1080p'}</span>` : '')}
@@ -31,6 +37,7 @@ function resultRow(r, ix) {
         <a class="flink" data-sa="kp">Кинопоиск</a>
         <a class="flink" data-sa="imdb">IMDb</a>
       </div>
+      ${raw(hbar)}
     </div>
     <div class="body">
       <div class="title-row"><span class="title clamp2" title="${title}">${title}</span></div>
@@ -40,7 +47,7 @@ function resultRow(r, ix) {
       <button class="menu-ico" data-menu title="Ещё" aria-label="Ещё">${raw(ico('more', 18))}</button>
     </div>
     <div class="ctxmenu hidden">
-      ${raw(r.provider === 'top24' || r.provider === 'topcat' ? '' : '<button data-sa="playnow">Смотреть сразу</button><div class="sep"></div>')}
+      ${raw(card ? '<button data-sa="playnow">Смотреть сразу</button><div class="sep"></div>' : '<button data-sa="card">Карточка фильма</button><div class="sep"></div>')}
       <button data-sa="kp">Кинопоиск</button>
       <button data-sa="imdb">IMDb</button>
       <div class="sep"></div>
@@ -445,6 +452,12 @@ async function libRatings() {
   });
   if (changed) paintLibrary();
 }
+/* resultOpensCard — открывает ли плитка карточку фильма. Обычная выдача —
+   всегда; ТОП — если включена «сразу карточка». */
+function resultOpensCard(r) {
+  const top = r && (r.provider === 'top24' || r.provider === 'topcat');
+  return !top || searchCardPref();
+}
 async function bindResult(row) {
   const r = (state.searchState.results || [])[parseInt(row.dataset.ix, 10)];
   if (!r) return;
@@ -452,17 +465,19 @@ async function bindResult(row) {
   const menu = row.querySelector('.ctxmenu');
   if (menuBtn && menu) menuBtn.addEventListener('click', e => { e.stopPropagation(); menu.classList.toggle('hidden'); });
   const act = (sel, fn) => row.querySelectorAll(sel).forEach(b => b.addEventListener('click', () => { if (menu) menu.classList.add('hidden'); fn(); }));
-  // Клик по карточке раздачи открывает страницу фильма. Исключение — ТОП за
-  // 24 часа и ТОП раздела: раздача там уже выбрана, её запускают кнопкой.
-  const isTopRow = r.provider === 'top24' || r.provider === 'topcat';
-  if (!isTopRow) {
+  // Клик по карточке раздачи открывает страницу фильма. У ТОПа за 24 часа и
+  // ТОПа раздела так — когда стоит галочка «сразу карточка»; без неё раздача
+  // из ТОПа запускается сразу, как раньше.
+  const card = resultOpensCard(r);
+  if (card) {
     row.classList.add('has-card');
     row.addEventListener('click', e => { if (e.target.closest('button, a, .ctxmenu, select, input')) return; openMovie(fromRelease(r)); });
   }
-  // Крупная кнопка на постере: у обычной раздачи открывает карточку фильма,
-  // «Смотреть сразу» — в меню «Ещё». У раздач из ТОПа запускает сразу.
-  act('[data-sa="play"]', () => (isTopRow ? playSearchLink(r) : openMovie(fromRelease(r))));
+  // Крупная кнопка на постере: карточка фильма или сразу просмотр — по тому
+  // же правилу; второе действие — в меню «Ещё».
+  act('[data-sa="play"]', () => (card ? openMovie(fromRelease(r)) : playSearchLink(r)));
   act('[data-sa="playnow"]', () => playSearchLink(r));
+  act('[data-sa="card"]', () => openMovie(fromRelease(r)));
   act('[data-sa="fav"]', () => addToUserlist(r));
   act('[data-sa="magnet"]', () => copyToClip(r.magnet || magnetFromHash(r.hash, r.title), 'Магнит скопирован'));
   act('[data-sa="userlist"]', () => addToUserlist(r));

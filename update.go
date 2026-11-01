@@ -216,7 +216,7 @@ func safeName(n string) (string, bool) {
 		return "", false
 	}
 	switch strings.ToLower(n) {
-	case "torrclient.json", "userdata.json", "viewed.json", "subscriptions.json", "tmdb-cache.json":
+	case "torrclient.json", "userdata.json", "viewed.json", "subscriptions.json", "dubs.json", "tmdb-cache.json":
 		return "", false
 	}
 	return n, true

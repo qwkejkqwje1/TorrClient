@@ -108,7 +108,19 @@ async function loadLibrary(paint) {
     if (!Array.isArray(state.lib)) state.lib = [];
     if (!libRetry.timer) {
       const delay = Math.min(30000, 1500 * Math.pow(2, libRetry.n++));
-      libRetry.timer = setTimeout(() => { libRetry.timer = 0; if (state.view === 'library') refreshLibrary(); }, delay);
+      // Повтор — на любой странице, а не только в Библиотеке: на Главной
+      // «Продолжить» и «Недавно добавлено» прежде оставались пустыми, пока
+      // окно не обновят руками.
+      libRetry.timer = setTimeout(() => {
+        libRetry.timer = 0;
+        if (state.view === 'library') { refreshLibrary(); return; }
+        loadLibrary(false).then(() => {
+          if (state.libError) return;
+          applyStoredMeta();
+          if (state.view === 'home') paintHome();
+          else if (state.view === 'series' && typeof paintSeriesBody === 'function') paintSeriesBody();
+        }).catch(() => {});
+      }, delay);
     }
   }
   await loadPositions();

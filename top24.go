@@ -7,9 +7,10 @@ package main
 // добавляются все раздачи видеоразделов, вышедшие за сутки (первая страница
 // каждого раздела по дате), — и всё вместе сортируется по сидам.
 //
-// Если rutor не отвечает вовсе, ТОП не ломается: названия, которые сейчас
-// смотрят (тренды TMDB за день), ищутся через подключённые индексаторы
-// (JacRed, Jackett), и от каждого берётся лучшая раздача.
+// Если rutor не отвечает вовсе, ТОП не ломается: свежие раздачи видеоразделов
+// Кинозала за сегодня и вчера (по сидам) приходят и без него, а названия,
+// которые сейчас смотрят (тренды TMDB за день), ищутся через подключённые
+// индексаторы (JacRed, Jackett), и от каждого берётся лучшая раздача.
 
 import (
 	"errors"
@@ -89,12 +90,21 @@ type topPart struct {
 	err   error
 }
 
+// top24KinozalSource — ТОП суток с Кинозала. Переменная, а не прямой вызов:
+// проверка ТОПа не должна ходить в сеть, и тест подменяет источник.
+var top24KinozalSource = func(c *Comp) ([]rutorItem, error) { return c.top24FromKinozal() }
+
 // fetchTop24All собирает ТОП суток из всех доступных источников разом: rutor
-// (если не выключен) и индексаторы (JacRed, Jackett, Prowlarr). Ни один из
-// них не обязателен — хватает любого. source: "rutor", "indexers" или
-// "rutor+indexers".
+// (если не выключен), Кинозал (встроен, ключей не нужно) и индексаторы
+// (JacRed, Jackett, Prowlarr). Ни один из них не обязателен — хватает любого.
+//
+// Прежде ТОП держался на rutor: без него оставались только индексаторы, а их
+// у большинства нет, — и ТОП не собирался вовсе. Кинозал отвечает и тогда,
+// когда rutor закрыт. source — источники через «+»: «rutor», «kinozal»,
+// «indexers», «rutor+kinozal» и т. д.
 func (c *Comp) fetchTop24All() ([]rutorItem, string, error) {
 	rch := make(chan topPart, 1)
+	kch := make(chan topPart, 1)
 	ich := make(chan topPart, 1)
 	useRutor := rutorEnabled()
 	useIdx := len(curCfg().TorznabSources) > 0
@@ -104,35 +114,61 @@ func (c *Comp) fetchTop24All() ([]rutorItem, string, error) {
 			rch <- topPart{items, err}
 		}()
 	}
+	go func() {
+		items, err := top24KinozalSource(c)
+		kch <- topPart{items, err}
+	}()
 	if useIdx {
 		go func() {
 			items, err := c.top24FromIndexers()
 			ich <- topPart{items, err}
 		}()
 	}
-	var rut, idx topPart
+	var rut, kz, idx topPart
 	if useRutor {
 		rut = <-rch
 	} else {
 		rut.err = errRutorOff
 	}
+	deadline := time.After(top24Wait)
+	select {
+	case kz = <-kch:
+	case <-deadline:
+		kz.err = errors.New("кинозал не ответил вовремя")
+	}
 	if useIdx {
 		select {
 		case idx = <-ich:
-		case <-time.After(top24Wait):
+		case <-deadline:
 			idx.err = errors.New("индексаторы не ответили вовремя")
 		}
 	} else {
 		idx.err = errors.New("индексаторы не подключены (Настройки → Torznab, например JacRed)")
 	}
-	rok, iok := rut.err == nil && len(rut.items) > 0, idx.err == nil && len(idx.items) > 0
-	switch {
-	case rok && iok:
-		return mergeTop(rut.items, idx.items), "rutor+indexers", nil
-	case rok:
-		return mergeTop(rut.items), "rutor", nil
-	case iok:
-		return mergeTop(idx.items), "indexers", nil
+	var (
+		lists   [][]rutorItem
+		sources []string
+	)
+	if rut.err == nil && len(rut.items) > 0 {
+		lists, sources = append(lists, rut.items), append(sources, "rutor")
+	}
+	if idx.err == nil && len(idx.items) > 0 {
+		lists, sources = append(lists, idx.items), append(sources, "indexers")
+	}
+	if kz.err == nil && len(kz.items) > 0 {
+		// Раздача Кинозала без магнита, а та же раздача с rutor или из
+		// индексатора запускается сразу: повтор с Кинозала не нужен.
+		var withMagnet []rutorItem
+		for _, l := range lists {
+			withMagnet = append(withMagnet, l...)
+		}
+		if items := dropSameRelease(kz.items, withMagnet); len(items) > 0 {
+			lists = append(lists, items)
+		}
+		sources = append(sources, "kinozal")
+	}
+	if len(lists) > 0 {
+		return mergeTop(lists...), strings.Join(sources, "+"), nil
 	}
 	var why []string
 	if useRutor {
@@ -140,8 +176,115 @@ func (c *Comp) fetchTop24All() ([]rutorItem, string, error) {
 	} else {
 		why = append(why, "rutor выключен")
 	}
+	why = append(why, errText(kz.err, "кинозал пуст"))
 	why = append(why, errText(idx.err, "индексаторы ничего не нашли"))
 	return nil, "", errors.New(strings.Join(why, "; "))
+}
+
+// top24KinozalCats — видеоразделы Кинозала для ТОПа суток: все фильмы, все
+// сериалы, все мультфильмы (аниме лежит внутри мультфильмов).
+var top24KinozalCats = []int{1002, 1001, 1003}
+
+// top24FromKinozal — раздачи видеоразделов Кинозала за сегодня и вчера по
+// сидам (как «за сутки» у rutor: дата там тоже без времени). Первым идёт
+// вчерашний раздел фильмов — он не бывает пустым и заодно находит живое
+// зеркало; остальные запросы идут разом уже к нему.
+func (c *Comp) top24FromKinozal() ([]rutorItem, error) {
+	type job struct{ cat, when int }
+	jobs := []job{{1002, kzYesterday}}
+	for _, when := range []int{kzToday, kzYesterday} {
+		for _, cat := range top24KinozalCats {
+			if cat == 1002 && when == kzYesterday {
+				continue
+			}
+			jobs = append(jobs, job{cat, when})
+		}
+	}
+	first, err := c.fetchKinozalBrowse(jobs[0].cat, jobs[0].when, 0)
+	if err != nil {
+		return nil, err
+	}
+	var (
+		mu    sync.Mutex
+		wg    sync.WaitGroup
+		lists = [][]rutorItem{first}
+	)
+	for _, j := range jobs[1:] {
+		wg.Add(1)
+		go func(j job) {
+			defer wg.Done()
+			items, err := c.fetchKinozalBrowse(j.cat, j.when, 0)
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			lists = append(lists, items)
+			mu.Unlock()
+		}(j)
+	}
+	wg.Wait()
+	out := mergeTop(lists...)
+	if len(out) == 0 {
+		return nil, errors.New("кинозал: свежих раздач нет")
+	}
+	return out, nil
+}
+
+// dropSameRelease убирает из items раздачи, которые уже есть в other с
+// магнитом: то же название и год, размер в пределах 3 %. Сравнение по
+// названию и размеру, потому что у раздач Кинозала нет хеша.
+func dropSameRelease(items, other []rutorItem) []rutorItem {
+	type key struct {
+		name, year string
+		size       float64
+	}
+	known := make([]key, 0, len(other))
+	for _, it := range other {
+		if it.Magnet == "" && it.Hash == "" {
+			continue
+		}
+		name, year := releaseNameYear(it.Title)
+		known = append(known, key{name, year, sizeBytes(it.Size)})
+	}
+	if len(known) == 0 {
+		return items
+	}
+	out := items[:0:0]
+	for _, it := range items {
+		n, year := releaseNameYear(it.Title)
+		sz := sizeBytes(it.Size)
+		dup := false
+		for _, k := range known {
+			if k.name == "" || k.name != n || k.year != year || sz <= 0 || k.size <= 0 {
+				continue
+			}
+			d := (k.size - sz) / sz
+			if d < 0 {
+				d = -d
+			}
+			if d <= 0.03 {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// releaseNameYear — русское название раздачи и год для сравнения раздач
+// разных трекеров. Название обрезается на первом «/», «(», «[» или «|»: у
+// rutor год стоит в скобках сразу за названием («Дюна (2024) WEB-DL»), у
+// Кинозала — через косую черту («Дюна / Dune / 2024 / …»).
+func releaseNameYear(title string) (name, year string) {
+	_, year = kinozalTitleParts(title)
+	name = title
+	if i := strings.IndexAny(name, "/([|"); i >= 0 {
+		name = name[:i]
+	}
+	return normTitle(name), year
 }
 
 func errText(err error, empty string) string {

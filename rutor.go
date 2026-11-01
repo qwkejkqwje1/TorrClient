@@ -30,6 +30,9 @@ type rutorItem struct {
 	Hash   string `json:"hash"`
 	Magnet string `json:"magnet"`
 	Date   string `json:"date"`
+	// Cat — раздел раздачи на трекере (у Кинозала — номер картинки раздела).
+	// Нужен только демону: по нему ТОП отсеивает «взрослые» разделы.
+	Cat int `json:"-"`
 }
 
 var (
@@ -403,9 +406,21 @@ func (c *Comp) apiTopcat(w http.ResponseWriter, r *http.Request) {
 	if sec == "" || strings.ContainsAny(sec, "/\\?&#") {
 		sec = "kino"
 	}
+	source := "rutor"
 	items, err := c.fetchRutorFrom("/"+sec, func(doc string) []rutorItem {
 		return parseRutorRows(doc, 0)
 	})
+	// rutor выключен или не ответил — свежие раздачи того же раздела за неделю
+	// с Кинозала: ряды Главной и ТОП раздела не пустеют вместе с rutor.
+	if err != nil || len(items) == 0 {
+		if kc := kinozalCatForSection(sec); kc > 0 {
+			if kz, kerr := topcatKinozalSource(c, kc); kerr == nil && len(kz) > 0 {
+				items, err, source = kz, nil, "kinozal"
+			} else if err == nil && kerr != nil {
+				err = kerr
+			}
+		}
+	}
 	if err != nil {
 		jj(w, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -418,7 +433,12 @@ func (c *Comp) apiTopcat(w http.ResponseWriter, r *http.Request) {
 	if len(items) > rutorPageSize {
 		items = items[:rutorPageSize]
 	}
-	jj(w, map[string]any{"ok": true, "cat": sec, "items": items})
+	jj(w, map[string]any{"ok": true, "cat": sec, "items": items, "source": source})
+}
+
+// topcatKinozalSource — запасной ТОП раздела с Кинозала (подменяется в тестах).
+var topcatKinozalSource = func(c *Comp, cat int) ([]rutorItem, error) {
+	return c.fetchKinozalBrowse(cat, kzWeek, 0)
 }
 
 // fetchRutorTop читает первый блок страницы /top/1 — «Топ торренты за

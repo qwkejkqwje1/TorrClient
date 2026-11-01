@@ -52,11 +52,16 @@ const LS = { prof: 'tc_profile', view: 'tc_view', last: 'tc_lastadd', order: 'tc
 
 /* ---------- helpers ---------- */
 function toast(msg, isErr) {
+  const box = $('#toast');
+  // То же сообщение, пока оно на экране, не встаёт стопкой — только продлевается
+  // (ТОП, открытый дважды подряд, давал два одинаковых уведомления).
+  const same = [...box.children].find(x => x.textContent === msg && !x.classList.contains('undo'));
+  if (same) { clearTimeout(same._tm); same._tm = setTimeout(() => same.remove(), 4000); return; }
   const el = document.createElement('div');
   if (isErr) el.className = 'err';
   el.textContent = msg;
-  $('#toast').appendChild(el);
-  setTimeout(() => el.remove(), 4000);
+  box.appendChild(el);
+  el._tm = setTimeout(() => el.remove(), 4000);
 }
 /* toastUndo — уведомление с кнопкой «Вернуть» вместо окна подтверждения.
    Действие уже выполнено (или отложено): пока уведомление на экране, его можно
@@ -103,6 +108,8 @@ const THEME_LIST = [
   { id: 'neon', name: 'Кибер-неон', tone: 'dark', sw: ['#0d0221', '#22094a', '#ff2bd6', '#00f0ff'] },
   { id: 'sakura', name: 'Японский сад', tone: 'light', sw: ['#f6f0e4', '#fbf7ef', '#c2456e', '#5d8a4a'] },
   { id: 'sea', name: 'Девятый вал', tone: 'dark', sw: ['#06131f', '#122b40', '#f2c14e', '#5fc9b5'] },
+  // Космос: туманности, звёзды в три слоя, комета и планета с кольцами (78-fx.js).
+  { id: 'space', name: 'Космос', tone: 'dark', sw: ['#05060f', '#141a36', '#8b7bff', '#56e0b4'] },
 ];
 const THEMES = THEME_LIST.map(t => t.id);
 const THEME_NAMES = Object.fromEntries(THEME_LIST.map(t => [t.id, t.name.toLowerCase()]));
@@ -283,6 +290,18 @@ function savedPref(key, ok, def) {
 function savePref(key, v) { try { localStorage.setItem(key, String(v == null ? '' : v)); } catch {} }
 
 const WHATSNEW = [
+  ['2.6.1', [
+    '🧹 Диск C: не засоряется: временные файлы TorrServer и плееров теперь в папке кэша (подпапка tc-temp), а не в системном %TEMP%; залежавшееся дольше суток удаляется при запуске',
+  ]],
+  ['2.6.0', [
+    '🪐 Новая тема «Космос»: туманности, звёзды в три слоя, комета и планета с кольцами; анимация запуска «Солнечная система». Заставка при запуске — планеты на орбитах (выключается в Настройках → Оформление)',
+    '🔴 Слабые раздачи видно сразу: красная полоска внизу постера — не запустится (нет сидов, подозрительный размер), жёлтая — будет тормозить. В окне ожидания и панели подгрузки — причина и «⚡ Усилить»: публичные трекеры раздаче и настройка сервера под слабые раздачи; по умолчанию это делается само',
+    '🎙 Озвучка сериала: в карточке выбирается студия (LostFilm, HDRezka, AniLibria…) — раздачи фильтруются, выбор запоминается, VLC и mpv сразу включают нужную дорожку. Подписка ждёт серию именно в этой озвучке',
+    '📈 «Загрузки»: график скорости за две минуты, раздачи по состоянию (качаются, ждут, медленно, стоят), мини-график у каждой раздачи, «Оптимизировать» и рабочая «Открыть папку»',
+    '🔔 Уведомления о новых сериях: больше нет пачки оповещений о старых сериях — номер серии не откатывается назад, «01x01-10» читается правильно, повторы отсекаются',
+    '🏠 Главная догружается сама: пустые ряды повторяются, а не запоминаются на полчаса; библиотека переспрашивается и на Главной; запуск ждёт демон до ~18 секунд',
+    '🔥 ТОП-24 не зависит от rutor: если rutor недоступен — Кинозал и индексаторы. «Сразу карточка» работает и в ТОП-24',
+  ]],
   ['2.5.3', ['🖥 «Вместе»: показ экрана в 2K (1440p, 60 к/с) и 4K (эксперимент) — для быстрого интернета; сжимает видеокарта']],
   ['2.5.2', ['🖥 Показ экрана в «Вместе» стал чётче: до 1080p и 6–12 Мбит/с вместо качества видеозвонка, выбор «Экономно / Хорошо / Максимум»', '🔊 Звук фильма при показе экрана — стерео до 256 кбит/с, без «телефонной» обработки']],
   ['2.5.1', ['👥 «Смотрим вместе»: исправлено соединение — голос и показ экрана теперь доходят (раньше часто работал только чат)', 'Если прямой связи нет, в чате видно почему; TURN ведущего передаётся другу вместе со ссылкой', 'Обновления проверяются раз в час']],
@@ -374,9 +393,51 @@ function streamBase(fname) { return fname ? `/stream/${encodeURIComponent(fname)
 /* ---------- boot ---------- */
 // Адрес при открытии (до того, как его перепишет навигация): ссылки вида #join=КОД.
 const BOOT_HASH = location.hash || '';
+/* Заставка (web/index.html, 03-splash.css) уходит после первой отрисовки.
+   В первый запуск за сессию она держится хотя бы 1,2 с от открытия страницы,
+   чтобы не мигать; при перезагрузке — ровно столько, сколько идёт загрузка. */
+function splashSay(t) { const s = document.getElementById('splashStatus'); if (s) s.textContent = t; }
+function splashHide() {
+  const s = document.getElementById('splash');
+  if (!s) return;
+  let seen = false;
+  try { seen = sessionStorage.getItem('tc_splash_seen') === '1'; sessionStorage.setItem('tc_splash_seen', '1'); } catch {}
+  const wait = seen ? 0 : Math.max(0, 1200 - performance.now());
+  // Узел не удаляется, а прячется: «Показать» в Настройках включает его снова.
+  setTimeout(() => { s.classList.add('out'); setTimeout(() => { if (s.classList.contains('out')) s.hidden = true; }, 650); }, wait);
+}
+function splashPreview() {
+  const s = document.getElementById('splash');
+  if (!s) return;
+  splashSay('Так выглядит запуск — нажмите, чтобы закрыть');
+  s.hidden = false; s.classList.add('out'); void s.offsetWidth; s.classList.remove('out');
+  const close = () => { s.removeEventListener('click', close); clearTimeout(tm); s.classList.add('out'); setTimeout(() => { if (s.classList.contains('out')) s.hidden = true; }, 650); };
+  const tm = setTimeout(close, 6000);
+  s.addEventListener('click', close);
+}
+function splashFail(msg) {
+  const s = document.getElementById('splash');
+  if (!s || s.hidden) { toast(msg, true); return; }
+  s.classList.add('fail'); splashSay(msg);
+  if (!s.querySelector('.sp-retry')) {
+    const b = document.createElement('button'); b.className = 'primary sp-retry'; b.textContent = 'Повторить';
+    b.addEventListener('click', () => location.reload());
+    s.appendChild(b);
+  }
+}
 (async function boot() {
-  try { state.hello = await api('/api/hello'); }
-  catch (e) { toast('Не удалось подключиться к демону: ' + e.message, true); return; }
+  /* Демон мог ещё подниматься (окно открылось раньше, автозапуск, перезапуск
+     после обновления): первое «не отвечает» — не повод сдаваться. Восемь
+     попыток с растущей паузой — около 18 секунд. */
+  for (let i = 1; ; i++) {
+    try { state.hello = await api('/api/hello'); break; }
+    catch (e) {
+      if (i >= 8) { splashFail('Не удалось подключиться к демону: ' + e.message + '. Проверьте, что TorrClient запущен.'); return; }
+      splashSay('Жду ответа TorrClient… попытка ' + (i + 1) + ' из 8');
+      await new Promise(r => setTimeout(r, Math.min(4000, 400 * 2 ** (i - 1))));
+    }
+  }
+  splashSay('Загружаю библиотеку…');
   await loadUserData();
   state.profiles = state.hello.profiles || [];
   paintVersion();
@@ -395,7 +456,8 @@ const BOOT_HASH = location.hash || '';
   else { state.view = startView(); state.params = null; try { history.replaceState({ v: state.view, p: null }, '', '#/' + state.view); } catch {} }
   markNav();
   $$('#nav [data-view]').forEach(b => b.classList.toggle('is-start', b.dataset.view === (localStorage.getItem(START_KEY) || 'home')));
-  route();
+  // Ошибка отрисовки не должна оставить заставку висеть поверх окна.
+  try { route(); } finally { splashHide(); }
   pollDownloads();
   /* Живая лента вместо опроса: демон сам сообщает об изменениях. Опрос оставлен
      запасным путём — для браузеров без EventSource. */

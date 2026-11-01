@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,6 +51,11 @@ type subscription struct {
 	// проверяли»: первая проверка запоминает, что уже вышло, и молчит.
 	Season  int `json:"season"`
 	Episode int `json:"episode"`
+
+	// Dub — озвучка, которую ждёт человек («LostFilm»). Пусто — любая. С ней
+	// новой считается только серия в этой озвучке: та же серия в другой
+	// озвучке выходит раньше и не означает, что ждать больше нечего.
+	Dub string `json:"dub,omitempty"`
 
 	Provider string    `json:"provider"`
 	Added    time.Time `json:"added"`
@@ -107,8 +113,17 @@ var (
 	// «S01E02», «s1.e2», «s01_e02»
 	// «S01E01-05», «S01E01-E05» — пачка серий: считается последняя.
 	reSE = regexp.MustCompile(`(?i)s(\d{1,2})[\s._-]*e(\d{1,4})(?:\s*[-–—]\s*e?(\d{1,4}))?`)
-	// «1x02» — запись, привычная по старым раздачам
-	reX = regexp.MustCompile(`(?i)(?:^|[\s._\[(])(\d{1,2})x(\d{1,2})(?:[\s._\])]|$)`)
+	// «1x02» — запись, привычная по старым раздачам; «[01x01-10 из 10]» —
+	// пачка серий, считается последняя. Прежде пачка не читалась вовсе (после
+	// номера серии стоял дефис), и раздача первого сезона «1-10 из 10»
+	// считалась десятой серией текущего — так подписка и сообщала о старых
+	// сериях как о новых.
+	reX = regexp.MustCompile(`(?i)(?:^|[\s._\[(])(\d{1,2})x(\d{1,3})(?:\s*[-–—]\s*(\d{1,3}))?(?:[\s._\])]|$)`)
+	// «[S02]», «S02 1080p», «[S01-S03]», «S01-03» — сезон без серии. Диапазон —
+	// собранный сериал, а не новый сезон.
+	reSOnly = regexp.MustCompile(`(?i)(?:^|[\s._\[(])s(\d{1,2})(?:\s*[-–—]\s*s?(\d{1,2}))?(?:[\s._\])]|$)`)
+	// «Сезоны 1-3», «сезон 3-4» — диапазон после слова.
+	reSeasonAfterRange = regexp.MustCompile(`(?i)сезон\D{0,3}(\d{1,2})\s*[-–—]\s*(\d{1,2})\b`)
 	// «1-8 сезон» — диапазон: сезоном считается его начало, иначе подписка
 	// прыгнула бы на восьмой сезон, получив раздачу с первым.
 	reSeasonRange = regexp.MustCompile(`(?i)(\d{1,2})\s*[-–—]\s*(\d{1,2})\s*сезон`)
@@ -139,45 +154,92 @@ var (
 // тогда нечего, и раздача в расчёт не берётся. Серия может быть нулевой —
 // «сезон целиком»: сезон известен, а номер серии нет.
 func parseEpisode(title string) (season, episode int, ok bool) {
+	in, ok := parseEpisodeInfo(title)
+	return in.Season, in.Episode, ok
+}
+
+// seasonAfterRange — «Сезоны 1-3», но не «Сезон: 1-8 серии»: диапазон, за
+// которым идёт слово «серии», — это серии, а не сезоны.
+func seasonAfterRange(title string) []string {
+	loc := reSeasonAfterRange.FindStringSubmatchIndex(title)
+	if loc == nil {
+		return nil
+	}
+	rest := strings.ToLower(strings.TrimLeft(title[loc[1]:], " ._"))
+	if strings.HasPrefix(rest, "сери") || strings.HasPrefix(rest, "эпизод") || strings.HasPrefix(rest, "из") {
+		return nil
+	}
+	return []string{title[loc[0]:loc[1]], title[loc[2]:loc[3]], title[loc[4]:loc[5]]}
+}
+
+// epInfo — что сказано о серии в названии раздачи.
+type epInfo struct {
+	Season, Episode int
+	// SeasonSet — сезон назван явно. Без него сезон приписывает подписка.
+	SeasonSet bool
+	// Multi — в раздаче несколько сезонов («1-8 сезон», «S01-S03»): это
+	// собранный сериал, новой серией он не бывает.
+	Multi bool
+}
+
+// parseEpisodeInfo — разбор названия с признаками явного сезона и собрания
+// сезонов. Сезоном диапазона считается его начало: иначе подписка прыгнула
+// бы на восьмой сезон, получив раздачу с первым.
+func parseEpisodeInfo(title string) (epInfo, bool) {
+	var in epInfo
 	if m := reSE.FindStringSubmatch(title); m != nil {
-		if m[3] != "" && atoiSafe(m[3]) > atoiSafe(m[2]) {
-			return atoiSafe(m[1]), atoiSafe(m[3]), true
+		in.Season, in.Episode, in.SeasonSet = atoiSafe(m[1]), atoiSafe(m[2]), true
+		if m[3] != "" && atoiSafe(m[3]) > in.Episode {
+			in.Episode = atoiSafe(m[3])
 		}
-		return atoiSafe(m[1]), atoiSafe(m[2]), true
+		return in, true
 	}
 	if m := reX.FindStringSubmatch(title); m != nil {
-		return atoiSafe(m[1]), atoiSafe(m[2]), true
+		in.Season, in.Episode, in.SeasonSet = atoiSafe(m[1]), atoiSafe(m[2]), true
+		if m[3] != "" && atoiSafe(m[3]) > in.Episode {
+			in.Episode = atoiSafe(m[3])
+		}
+		return in, true
 	}
-	season, seasonOK := 0, false
+	// Порядок важен: у Кинозала «(2 сезон: 1-8 серии из 8)» — после слова
+	// «сезон» стоит диапазон серий, а не сезонов, поэтому «N сезон» читается
+	// раньше записи «Сезоны 1-3».
 	if m := reSeasonRange.FindStringSubmatch(title); m != nil {
-		season, seasonOK = atoiSafe(m[1]), true
+		in.Season, in.SeasonSet = atoiSafe(m[1]), true
+		in.Multi = atoiSafe(m[2]) > in.Season
 	} else if m := reSeasonBefore.FindStringSubmatch(title); m != nil {
-		season, seasonOK = atoiSafe(m[1]), true
+		in.Season, in.SeasonSet = atoiSafe(m[1]), true
+	} else if m := seasonAfterRange(title); m != nil {
+		in.Season, in.SeasonSet = atoiSafe(m[1]), true
+		in.Multi = atoiSafe(m[2]) > in.Season
 	} else if m := reSeasonAfter.FindStringSubmatch(title); m != nil {
-		season, seasonOK = atoiSafe(m[1]), true
+		in.Season, in.SeasonSet = atoiSafe(m[1]), true
 	} else if m := reSeasonTV.FindStringSubmatch(title); m != nil {
-		season, seasonOK = atoiSafe(m[1]), true
+		in.Season, in.SeasonSet = atoiSafe(m[1]), true
+	} else if m := reSOnly.FindStringSubmatch(title); m != nil {
+		in.Season, in.SeasonSet = atoiSafe(m[1]), true
+		in.Multi = m[2] != "" && atoiSafe(m[2]) > in.Season
 	}
-	episode, episodeOK := 0, false
+	episodeOK := false
 	if m := reEpisodeOf.FindStringSubmatch(title); m != nil {
-		episode, episodeOK = atoiSafe(m[2]), true
+		in.Episode, episodeOK = atoiSafe(m[2]), true
 	} else if m := reEpisodeBefore.FindStringSubmatch(title); m != nil {
-		episode, episodeOK = atoiSafe(m[1]), true
+		in.Episode, episodeOK = atoiSafe(m[1]), true
 	} else if m := reEpisodeWord.FindStringSubmatch(title); m != nil {
-		episode, episodeOK = atoiSafe(m[1]), true
-		if m[2] != "" && atoiSafe(m[2]) > episode {
-			episode = atoiSafe(m[2])
+		in.Episode, episodeOK = atoiSafe(m[1]), true
+		if m[2] != "" && atoiSafe(m[2]) > in.Episode {
+			in.Episode = atoiSafe(m[2])
 		}
 	} else if m := reEpisodeBracket.FindStringSubmatch(title); m != nil {
 		a, b := atoiSafe(m[1]), atoiSafe(m[2])
 		if !(a >= 1900 && b >= 1900) && b >= a {
-			episode, episodeOK = b, true
+			in.Episode, episodeOK = b, true
 		}
 	}
-	if seasonOK || episodeOK {
-		return season, episode, true
+	if in.SeasonSet || episodeOK {
+		return in, true
 	}
-	return 0, 0, false
+	return epInfo{}, false
 }
 
 // subEpisode — сезон и серия для сравнения с известной позицией подписки.
@@ -214,7 +276,9 @@ func newerEpisode(season, episode, wasSeason, wasEpisode int) bool {
 // знаков и с «ё», приведённой к «е». Иначе «Ведьмак» не совпадёт с «Ведьмакъ»
 // или с названием, где между словами стоит точка вместо пробела.
 func normTitle(s string) string {
-	low := strings.ToLower(strings.ReplaceAll(s, "ё", "е"))
+	// Сначала регистр, потом «ё»: прежде замена шла до ToLower, и заглавная
+	// «Ё» оставалась «ё» — «ЁЛКИ» и «Елки» считались разными названиями.
+	low := strings.ReplaceAll(strings.ToLower(s), "ё", "е")
 	var b strings.Builder
 	prevSpace := false
 	for _, r := range low {
@@ -318,67 +382,186 @@ func (c *Comp) checkOneSub(search subSearch, sub *subscription) bool {
 // Возвращает признак «объявлена новизна». Первая проверка подписки новизну не
 // объявляет: она только запоминает, что уже вышло, — иначе все давние серии
 // пришли бы как новые.
+//
+// Позиция подписки только растёт. Прежде она ставилась на лучшую серию
+// текущей выдачи — и откатывалась назад, когда очередной ответ трекера был
+// беднее прошлого (rutor не ответил, ответили индексаторы, раздачу убрали). Уже
+// объявленная серия при следующей проверке снова оказывалась «новой», и
+// подписка на «Дом Дракона» присылала одно и то же уведомление раз за разом.
 func (c *Comp) noteSubResult(sub *subscription, items []rutorItem) bool {
-	best, bestItem, ok := bestEpisode(items, sub.Query, sub.Season)
-	if !ok {
+	subsMu.Lock()
+	wasS, wasE, query, dub := sub.Season, sub.Episode, sub.Query, sub.Dub
+	air := subAirBoundOf(sub)
+	subsMu.Unlock()
+
+	finds := subFinds(items, query, wasS, dub, air)
+	if len(finds) == 0 {
 		return false
 	}
+	best := finds[0]
+
 	subsMu.Lock()
 	defer subsMu.Unlock()
-
+	sub.Checked = time.Now()
 	// Первая проверка новизну не объявляет: она только запоминает, что уже
-	// вышло. Иначе все давние серии пришли бы разом как новые.
-	baseline := sub.Season == 0 && sub.Episode == 0
+	// вышло. Иначе все давние серии пришли бы разом как новые. Так же молча
+	// чинится позиция, которой не может быть по расписанию TMDB (её сдвинула
+	// ошибка разбора прежних версий): от неё новизну не считают.
+	if (wasS == 0 && wasE == 0) || !air.plausible(wasS, wasE) {
+		sub.Season, sub.Episode = best.season, best.episode
+		return false
+	}
 	var fresh []rutorItem
-	if !baseline {
-		for _, it := range items {
-			if !matchSub(it.Title, sub.Query) {
-				continue
-			}
-			s, e, ok := subEpisode(it.Title, sub.Season)
-			if !ok {
-				continue
-			}
-			if newerEpisode(s, e, sub.Season, sub.Episode) {
-				fresh = append(fresh, it)
-			}
+	for _, f := range finds {
+		if newerEpisode(f.season, f.episode, wasS, wasE) {
+			fresh = append(fresh, f.item)
 		}
 	}
-	if len(fresh) > 0 {
-		sub.NewCount += len(fresh)
-		sub.LastSeen = fresh[0].Title
-	}
-	sub.Season = best
-	sub.Episode = bestItem
-	sub.Checked = time.Now()
 	if len(fresh) == 0 {
 		return false
 	}
+	n := episodesBetween(wasS, wasE, best.season, best.episode)
+	sub.Season, sub.Episode = best.season, best.episode
+	sub.NewCount += n
+	sub.LastSeen = best.item.Title
 	// Событие уходит после сдвига позиции: в нём названа серия, до которой
 	// подписка досмотрела, а не та, что была известна прежде.
-	announceSubs(sub, fresh)
+	announceSubs(sub, fresh, n)
 	return true
+}
+
+// subFind — раздача, опознанная как серия подписки.
+type subFind struct {
+	item            rutorItem
+	season, episode int
+}
+
+// subFinds отбирает из выдачи серии подписки и ставит их от новой к старой
+// (внутри серии — по сидам). Не берутся:
+//   - чужие названия и раздачи без сезона и серии;
+//   - собранные сезоны («1-8 сезон», «S01-S03») — это не новая серия;
+//   - раздача без номера сезона, вышедшая годом раньше раздач известного
+//     сезона: это прошлый сезон, а не продолжение текущего;
+//   - серия, которой по расписанию TMDB ещё нет в эфире, — ошибка разбора;
+//   - при выбранной озвучке — раздачи без неё.
+func subFinds(items []rutorItem, query string, wasSeason int, dub string, air subAirBound) []subFind {
+	type parsed struct {
+		it   rutorItem
+		info epInfo
+		year int
+	}
+	var all []parsed
+	curYear := 0
+	for _, it := range items {
+		if !matchSub(it.Title, query) {
+			continue
+		}
+		info, ok := parseEpisodeInfo(it.Title)
+		if !ok || info.Multi {
+			continue
+		}
+		if dub != "" && !releaseHasDub(it.Title, dub) {
+			continue
+		}
+		_, y := kinozalTitleParts(it.Title)
+		p := parsed{it, info, atoiSafe(y)}
+		if wasSeason > 0 && info.SeasonSet && info.Season == wasSeason && p.year > curYear {
+			curYear = p.year
+		}
+		all = append(all, p)
+	}
+	var out []subFind
+	for _, p := range all {
+		s, e := p.info.Season, p.info.Episode
+		if !p.info.SeasonSet {
+			if e == 0 {
+				continue
+			}
+			if curYear > 0 && p.year > 0 && p.year < curYear {
+				continue
+			}
+			s = wasSeason
+			if s == 0 {
+				s = 1
+			}
+		}
+		if !air.plausible(s, e) {
+			continue
+		}
+		out = append(out, subFind{p.it, s, e})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.season != b.season || a.episode != b.episode {
+			return newerEpisode(a.season, a.episode, b.season, b.episode)
+		}
+		return a.item.Seed > b.item.Seed
+	})
+	return out
+}
+
+// episodesBetween — сколько серий вышло между позициями: в пределах сезона —
+// разница номеров, с переходом сезона — номер серии нового сезона.
+func episodesBetween(s0, e0, s1, e1 int) int {
+	n := e1
+	if s1 == s0 {
+		n = e1 - e0
+	}
+	if n < 1 {
+		n = 1
+	}
+	return n
+}
+
+// subAirBound — что известно о выходе серий по TMDB: дальше этого раздача
+// быть не может.
+type subAirBound struct {
+	ok                      bool
+	season, episode         int
+	nextSeason, nextEpisode int
+	ended                   bool
+}
+
+// subAirBoundOf берёт расписание подписки, если сверка была недавно.
+// Вызывается под subsMu.
+func subAirBoundOf(sub *subscription) subAirBound {
+	if sub.AirSeason == 0 || time.Since(sub.AirChecked) > 48*time.Hour {
+		return subAirBound{}
+	}
+	return subAirBound{true, sub.AirSeason, sub.AirEpisode, sub.NextSeason, sub.NextEpisode, sub.Ended}
+}
+
+// plausible отвечает, могла ли серия уже выйти. Запас в одну серию — на
+// разницу часовых поясов и на раздачи, вышедшие раньше обновления TMDB.
+// Следующий сезон допустим, пока сериал не закончен: TMDB узнаёт о нём не
+// сразу.
+func (b subAirBound) plausible(season, episode int) bool {
+	if !b.ok {
+		return true
+	}
+	if season != b.season {
+		return season < b.season || !b.ended
+	}
+	limit := b.episode + 1
+	if b.nextSeason == season && b.nextEpisode > limit {
+		limit = b.nextEpisode
+	}
+	return episode <= limit
 }
 
 // bestEpisode находит самую позднюю серию в выдаче.
 func bestEpisode(items []rutorItem, sub string, wasSeason int) (season, episode int, ok bool) {
-	for _, it := range items {
-		if !matchSub(it.Title, sub) {
-			continue
-		}
-		s, e, parsed := subEpisode(it.Title, wasSeason)
-		if !parsed {
-			continue
-		}
-		if !ok || newerEpisode(s, e, season, episode) {
-			season, episode, ok = s, e, true
-		}
+	finds := subFinds(items, sub, wasSeason, "", subAirBound{})
+	if len(finds) == 0 {
+		return 0, 0, false
 	}
-	return season, episode, ok
+	return finds[0].season, finds[0].episode, true
 }
 
-// announceSubs сообщает интерфейсу о новых сериях.
-func announceSubs(sub *subscription, fresh []rutorItem) {
+// announceSubs сообщает интерфейсу о новых сериях. count — сколько серий
+// прибавилось (интерфейс прибавляет его к счётчику), а не сколько нашлось
+// раздач: одна серия в пяти качествах — это одна новая серия.
+func announceSubs(sub *subscription, fresh []rutorItem, count int) {
 	if len(fresh) > subsMaxNew {
 		fresh = fresh[:subsMaxNew]
 	}
@@ -387,7 +570,7 @@ func announceSubs(sub *subscription, fresh []rutorItem) {
 		"title":   sub.Title,
 		"season":  sub.Season,
 		"episode": sub.Episode,
-		"count":   len(fresh),
+		"count":   count,
 		"items":   fresh,
 	})
 }
@@ -434,6 +617,7 @@ func (c *Comp) apiSubs(w http.ResponseWriter, r *http.Request) {
 			ID     string `json:"id"`
 			Title  string `json:"title"`
 			Query  string `json:"query"`
+			Dub    string `json:"dub"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&in); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "неразборчивый запрос")
@@ -446,22 +630,41 @@ func (c *Comp) apiSubs(w http.ResponseWriter, r *http.Request) {
 				writeJSONError(w, http.StatusBadRequest, err.Error())
 				return
 			}
+			// Озвучка задаётся вместе с подпиской — до первой проверки: иначе
+			// точкой отсчёта стала бы самая быстрая студия, и первая серия в
+			// выбранной озвучке не считалась бы новой.
+			if strings.TrimSpace(in.Dub) != "" {
+				setSubDub(sub.ID, in.Dub)
+			}
+			// Ответ пишется со снимка: проверка ниже меняет подписку в своей
+			// горутине, а кодировщик JSON читал бы её без замка.
+			subsMu.Lock()
+			snap := *sub
+			subsMu.Unlock()
 			// Новая подписка проверяется сразу: полчаса «ещё не проверялась»
 			// выглядели так, будто подписка не работает.
-			if sub.Checked.IsZero() && c.subSearch == nil {
+			if snap.Checked.IsZero() && c.subSearch == nil {
 				go func() {
 					c.checkOneSub(c.subsSearchAll, sub)
 					saveSubs()
 					events.broadcast("subs_changed", map[string]any{"id": sub.ID})
 				}()
 			}
-			jj(w, map[string]any{"ok": true, "sub": sub})
+			jj(w, map[string]any{"ok": true, "sub": &snap})
 		case "remove":
 			removeSub(in.ID)
 			jj(w, map[string]any{"ok": true})
 		case "seen":
 			// Сброс счётчика новизны: посмотрел — значит, больше не новое.
 			markSubSeen(in.ID)
+			jj(w, map[string]any{"ok": true})
+		case "dub":
+			// Озвучка, которую ждут: новой станет серия только в ней. Пусто —
+			// любая озвучка.
+			if !setSubDub(in.ID, in.Dub) {
+				writeJSONError(w, http.StatusNotFound, "подписка не найдена")
+				return
+			}
 			jj(w, map[string]any{"ok": true})
 		case "check":
 			// Проверка по кнопке: сразу, а не по расписанию.
@@ -533,6 +736,25 @@ func markSubSeen(id string) {
 		}
 	}
 	saveSubsLocked()
+}
+
+// setSubDub запоминает озвучку подписки. Позиция не сбрасывается: серии,
+// которые уже вышли, новыми от смены озвучки не становятся.
+func setSubDub(id, dub string) bool {
+	dub = canonDub(dub)
+	if len([]rune(dub)) > 60 {
+		dub = string([]rune(dub)[:60])
+	}
+	subsMu.Lock()
+	defer subsMu.Unlock()
+	for _, s := range subsList {
+		if s.ID == id {
+			s.Dub = dub
+			saveSubsLocked()
+			return true
+		}
+	}
+	return false
 }
 
 // saveSubsLocked пишет список. Вызывается под subsMu.

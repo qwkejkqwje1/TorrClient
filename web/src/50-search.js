@@ -27,12 +27,12 @@ async function renderSearch(root) {
         </select>
         <label class="check" title="Прятать из выдачи игры, софт и книги"><input type="checkbox" id="searchVid"> только видео</label>
         <label class="check" title="Новая выдача добавится к текущей, а не заменит её"><input type="checkbox" id="searchAppend"> добавить к текущим</label>
-        <label class="check" title="Нашёлся фильм или сериал с таким названием — сразу открыть его карточку с раздачами"><input type="checkbox" id="searchCard"> сразу карточка</label>
+        <label class="check" title="Нашёлся фильм или сериал с таким названием — сразу открыть его карточку с раздачами. В ТОПе клик по раздаче тоже открывает карточку; без галочки раздача из ТОПа запускается сразу"><input type="checkbox" id="searchCard"> сразу карточка</label>
       </div>
     </div>
     <div class="quick collections">
       <button id="top24Btn" class="top24btn">ТОП-24</button>
-      <button id="popBtn" class="top24btn pop" title="Раздачи выбранной категории за всё время, по числу сидов (rutor или индексаторы)">${raw(ico('film', 16))}Популярное</button>
+      <button id="popBtn" class="top24btn pop" title="Раздачи выбранной категории по числу сидов: rutor, а если он молчит — Кинозал и индексаторы">${raw(ico('film', 16))}Популярное</button>
       <button id="recBtn" title="Похожее на фильмы и сериалы из вашей библиотеки (нужен ключ TMDB)">${raw(ico('sparkles', 16))}Для вас</button>
       <span class="q-sep"></span>
       ${raw(CATS.filter(c => c.v).slice(0, 5).map(c => html`<button class="cat" data-cat="${c.v}">${c.label}</button>`).join(''))}
@@ -65,7 +65,7 @@ async function renderSearch(root) {
   $('#searchInput').addEventListener('input', e => { const c = $('#searchClear'); if (c) c.classList.toggle('hidden', !e.target.value); });
   $('#searchClear').addEventListener('mousedown', e => e.preventDefault());
   $('#searchClear').addEventListener('click', clearSearchQuery);
-  { const sc = $('#searchCard'); sc.checked = searchCardPref(); sc.addEventListener('change', () => savePref('tc_scard', sc.checked ? '1' : '0')); }
+  { const sc = $('#searchCard'); sc.checked = searchCardPref(); sc.addEventListener('change', () => { savePref('tc_scard', sc.checked ? '1' : '0'); paintResults($('#searchResults')); }); }
   paintSearchTitle();
   // Источник и категория запоминаются: после перезапуска поиск шёл снова по
   // rutor, и выбор «Все источники» приходилось делать каждый раз.
@@ -234,11 +234,12 @@ function videoOnlyOn() {
   const c = el ? el.value : '';
   return !(c === 'игры' || c === 'софт' || c === 'книги' || c === 'музыка');
 }
-async function onTopClick() {
-  let t = topSel();
-  if (!t.sec && (sd.provider === 'kinozal' || sd.provider === 'both')) {
-    t = { sec: 'kino', label: 'Кинозал → Фильмы' };
-  }
+/* Кнопка ТОП: без категории — ТОП суток со всех источников, с категорией —
+   ТОП раздела. Прежде здесь была ветка «источник Кинозал → его фильмы», но
+   она читала sd.provider у функции sd() и не срабатывала никогда; теперь
+   Кинозал и так входит в ТОП суток. */
+function onTopClick() {
+  const t = topSel();
   return t.sec ? fetchTopCat(t.sec, t.label) : fetchTop24();
 }
 
@@ -328,7 +329,12 @@ async function fetchTop24() {
   moreSources = {};
   state.top24Hash = resp.hash || '';
   button.disabled = false; updateTopBtnLabel();
-  if (resp.source === 'indexers' && !resp.rutor_off) toast('rutor не ответил — ТОП собран через индексаторы');
+  // Откуда собран ТОП, если не с rutor: иначе пропажа rutor выглядела бы как
+  // «ТОП стал другим».
+  const src = String(resp.source || '');
+  if (!/rutor/.test(src) && !resp.rutor_off) {
+    toast('rutor не ответил — ТОП собран ' + (src.includes('kinozal') && src.includes('indexers') ? 'с Кинозала и индексаторов' : src.includes('kinozal') ? 'с Кинозала' : 'через индексаторы'));
+  }
   paintResults(el);
 }
 async function fetchTopCat(sec, label) {
@@ -358,6 +364,7 @@ async function fetchTopCat(sec, label) {
   moreSources = {};
   state.top24Hash = '';
   button.disabled = false; updateTopBtnLabel();
+  if (resp.source === 'kinozal') toast('rutor не ответил — ТОП раздела собран с Кинозала (свежее за неделю)');
   paintResults(el);
 }
 /* parseSizeBytes понимает и «1.46 GB», и «37,85 ГБ». Кинозал пишет единицы
@@ -379,10 +386,14 @@ function parseSizeBytes(s) {
 function row2res(r, provider) {
   if (!r || !r.title) return null;
   const sizeBytes = parseSizeBytes(r.size) || 0;
+  // get и источник — для раздач Кинозала: у них нет магнита, и запуск идёт
+  // через скачивание .torrent. Без них «Смотреть» на такой раздаче из ТОПа
+  // отвечало «не удалось определить hash».
+  const kz = /kinozal|details\.php|get\.php/i.test(r.link || '') || /get\.php/i.test(r.get || '');
   return {
     title: r.title, size_bytes: sizeBytes, size: r.size || '',
-    seed: r.seed, peer: r.peer, link: r.link, hash: r.hash, magnet: r.magnet,
-    date: r.date, provider: provider || 'top24'
+    seed: r.seed, peer: r.peer, link: r.link, get: r.get || '', hash: r.hash, magnet: r.magnet,
+    date: r.date, provider: provider || 'top24', _p: kz ? 'kinozal' : undefined
   };
 }
 
