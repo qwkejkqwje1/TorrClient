@@ -33,6 +33,8 @@ func userDataPath() string {
 }
 
 func loadUserDataStore() {
+	userDataMu.Lock()
+	defer userDataMu.Unlock()
 	userDataList = &UserData{}
 	// Файл без номера формата читается как прежде: номера в нём не было, пока
 	// поле не появилось. Битый файл и файл чужого формата оставляют склад пустым,
@@ -97,9 +99,12 @@ func (c *Comp) apiUserData(w http.ResponseWriter, r *http.Request) {
 			userDataList.Collections = *in.Collections
 		}
 		userDataMu.Unlock()
-		saveUserDataStore()
+		if err := saveUserDataStore(); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "не удалось сохранить данные: "+err.Error())
+			return
+		}
 		jj(w, map[string]any{"ok": true})
 	default:
-		http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+		writeJSONError(w, http.StatusMethodNotAllowed, "метод не поддерживается")
 	}
 }

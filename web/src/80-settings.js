@@ -299,10 +299,10 @@ function renderSettings(root) {
       caps.search && 'обычный', caps.tv_search && 'сериалы', caps.movie_search && 'фильмы',
       caps.music_search && 'музыка', caps.book_search && 'книги',
     ].filter(Boolean).join(', ');
-    const bits = [`<b>${res.name || 'Индексатор'}</b> ${res.ok ? 'отвечает' : 'не отвечает'} за ${res.ms || 0} мс`];
-    if (res.ok) bits.push(`раздач на пробный запрос: ${res.items}${kinds ? ' · поиск: ' + kinds : ''}`);
-    if ((res.notes || []).length) bits.push('<div class="page-sub" style="margin-top:4px">' + res.notes.join('<br>') + '</div>');
-    if (!res.ok && res.error) bits.push(`<div style="color:#c0392b;margin-top:4px">${res.error}</div>`);
+    const bits = [`<b>${esc(res.name || 'Индексатор')}</b> ${res.ok ? 'отвечает' : 'не отвечает'} за ${Number(res.ms) || 0} мс`];
+    if (res.ok) bits.push(`раздач на пробный запрос: ${Number(res.items) || 0}${kinds ? ' · поиск: ' + esc(kinds) : ''}`);
+    if ((res.notes || []).length) bits.push('<div class="page-sub" style="margin-top:4px">' + res.notes.map(esc).join('<br>') + '</div>');
+    if (!res.ok && res.error) bits.push(`<div style="color:#c0392b;margin-top:4px">${esc(res.error)}</div>`);
     $('#tzNote').innerHTML = bits.join(' ');
   };
   const tzFromForm = () => ({
@@ -489,7 +489,7 @@ const SET_SYNONYMS = { плеер: 'vlc mpc potplayer mpv', язык: 'озву�
 function setNorm(v) { return String(v || '').toLowerCase().replace(/ё/g, 'е'); }
 function initSettingsFilter(root) {
   const inp = $('#setFilter'); if (!inp) return;
-  const bar = inp.closest('.toolbar'); if (bar) bar.classList.add('set-sticky');
+  const bar = inp.closest ? inp.closest('.toolbar') : null; if (bar) bar.classList.add('set-sticky');
   const cards = [...root.querySelectorAll('.card')];
   const textOf = el => setNorm(el.textContent + ' ' + [...el.querySelectorAll('input,textarea,select,button,[title]')]
     .map(x => (x.placeholder || '') + ' ' + (x.title || '') + ' ' + (x.tagName === 'SELECT' ? [...x.options].map(o => o.text).join(' ') : '')).join(' '));

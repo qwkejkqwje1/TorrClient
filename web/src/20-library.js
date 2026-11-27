@@ -322,8 +322,9 @@ function continueItems() {
     let it = null;
     // Последней открыли недосмотренную серию — к ней и возвращаемся, даже если
     // плеер не сообщил позицию (отметка с нулём): прежде такая раздача из
-    // полосы выпадала целиком.
-    if (!last.done) it = resume(last);
+    // полосы выпадала целиком. Для фильма же (один файл) нулевая отметка означает,
+    // что просмотр так и не начался.
+    if (!last.done && fileOf(last) && (last.timecode > 0 || files.length > 1)) it = resume(last);
     else if (last.done && fileOf(last)) {
       const vids = files.filter(x => isVideo(x.path));
       const nf = vids.length > 1 ? nextAfter(t, vids, fileOf(last)) : null;
@@ -333,7 +334,7 @@ function continueItems() {
       }
     }
     // Последняя серия досмотрена, а следующей нет — но могла остаться начатая.
-    if (!it) { const v = list.find(x => !x.done); if (v) it = resume(v); }
+    if (!it) { const v = list.find(x => !x.done && fileOf(x) && (x.timecode > 0 || files.length > 1)); if (v) it = resume(v); }
     if (it) out.push(it);
   });
   // Раздачи, которые запускали, но позиции демон не знает: берём последнюю по

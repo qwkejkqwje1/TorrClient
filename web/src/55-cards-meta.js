@@ -427,6 +427,11 @@ function forgetPoster(c) {
   savePosterStoreSoon();
   return true;
 }
+function forgetPosters() {
+  posterStore.clear();
+  posterStoreLoaded = true;
+  savePosterStoreSoon();
+}
 function ratingFor(t) {
   return ratingStore.get(posterKey(cleanSearchTitle(t.title || t.name || ''))) || null;
 }

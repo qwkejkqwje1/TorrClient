@@ -91,13 +91,15 @@ async function renderSearch(root) {
   $$('[data-hq]').forEach(b => b.addEventListener('click', () => { $('#searchInput').value = b.dataset.hq; doSearch(); }));
   $$('[data-hqx]').forEach(b => b.addEventListener('click', () => { dropSearchHistory(b.dataset.hqx); const c = b.closest('.hq-chip'); if (c) c.remove(); }));
   { const c = $('#hqClear'); if (c) c.addEventListener('click', () => { saveSearchHistory([]); const q = c.closest('.quick'); if (q) q.remove(); }); }
-  $('#top24Btn').addEventListener('click', onTopClick);
+  $('#top24Btn').addEventListener('click', () => onTopClick(true));
   $('#popBtn').addEventListener('click', () => fetchPopular());
   updateTopBtnLabel();
   paintResults($('#searchResults'));
   // Раздел открыт ради рекомендаций — ТОП-24 не загружается поверх них.
+  // Если окно оставалось открытым дольше 5 минут на ТОП-24, при возврате обновляем его.
+  const staleTop = sd.isTop && (Date.now() - (sd.topAt || 0) > 5 * 60000);
   if (state.skipAutoTop) state.skipAutoTop = false;
-  else if (!state.searchState.results.length && !sd.q) onTopClick();
+  else if ((!state.searchState.results.length || staleTop) && !sd.q) onTopClick(false);
 }
 
 // Категории поиска.
@@ -238,9 +240,12 @@ function videoOnlyOn() {
    ТОП раздела. Прежде здесь была ветка «источник Кинозал → его фильмы», но
    она читала sd.provider у функции sd() и не срабатывала никогда; теперь
    Кинозал и так входит в ТОП суток. */
-function onTopClick() {
+function onTopClick(manual) {
   const t = topSel();
-  return t.sec ? fetchTopCat(t.sec, t.label) : fetchTop24();
+  // Повторный клик по уже открытому ТОП-24 просит свежие данные мимо кэша
+  // (например, сразу после включения VPN); первый заход берёт прогретый кэш.
+  const force = !!manual && !!state.searchState.isTop;
+  return t.sec ? fetchTopCat(t.sec, t.label) : fetchTop24(force);
 }
 
 // История поиска: хранится 30 запросов (для автодополнения), кнопками
@@ -300,20 +305,20 @@ function pushSearchHistory(q) {
 }
 function dropSearchHistory(q) { saveSearchHistory(searchHistoryAll().filter(x => x !== q)); }
 
-async function fetchTop24() {
+async function fetchTop24(force) {
   const button = $('#top24Btn');
   const el = $('#searchResults');
   if (!button) return;
   button.disabled = true; button.textContent = 'Загрузка...';
-  el.innerHTML = skeleton('Сбор ТОП-24 за последние 24 часа…');
+  if (el) el.innerHTML = skeleton('Сбор ТОП-24 за последние 24 часа…');
   let resp = null;
   try {
-    const rr = await fetch('/api/top24');
+    const rr = await fetch(force ? '/api/top24?refresh=1' : '/api/top24');
     resp = await rr.json();
     if (!resp || !resp.ok) throw new Error((resp && resp.error) || 'пустой ответ');
   } catch (e) {
     button.disabled = false; updateTopBtnLabel();
-    el.innerHTML = html`<div class="empty">Не удалось получить ТОП-24: ${e.message}</div>`;
+    if (el) el.innerHTML = html`<div class="empty">Не удалось получить ТОП-24: ${e.message}</div>`;
     return;
   }
   const items = (resp.items || []).map(r => row2res(r, 'top24')).filter(x => x !== null);
@@ -325,6 +330,8 @@ async function fetchTop24() {
   state.searchState.results = items;
   state.searchState.q = '';
   state.searchState.topLabel = '';
+  state.searchState.isTop = true;
+  state.searchState.topAt = Date.now();
   state.searchState.showAnyQual = false;
   moreSources = {};
   state.top24Hash = resp.hash || '';
@@ -360,6 +367,7 @@ async function fetchTopCat(sec, label) {
   state.searchState.results = items;
   state.searchState.q = '';
   state.searchState.topLabel = label;
+  state.searchState.isTop = false;
   state.searchState.showAnyQual = false;
   moreSources = {};
   state.top24Hash = '';
@@ -435,6 +443,7 @@ async function doSearch() {
   const q = parts.q;
   state.searchState.q = raw; // в поле остаётся то, что ввёл пользователь
   state.searchState.topLabel = '';
+  state.searchState.isTop = false;
   if (!q) return toast('Введите запрос', true);
   const prov = state.searchState.provider;
   // Категория уходит на трекер отдельным полем адреса, а не словом запроса:
@@ -817,6 +826,7 @@ async function fetchPopular() {
     ss.results = items;
     ss.q = '';
     ss.topLabel = POP_LABEL;
+    ss.isTop = false;
     ss.showAnyQual = false;
     state.top24Hash = '';
     moreSources = { popular: { query: '', page: 0, count: resp.has_more ? 1 : 0, cat } };

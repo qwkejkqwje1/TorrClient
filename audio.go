@@ -148,10 +148,7 @@ func (c *Comp) apiAudio(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if os.MkdirAll(dir, 0o755) == nil {
-				tmp := file + ".tmp"
-				if os.WriteFile(tmp, body, 0o644) == nil {
-					_ = os.Rename(tmp, file)
-				}
+				_ = writeFileAtomic(file, body, 0o644)
 			}
 		}
 		w.Header().Set("Content-Type", http.DetectContentType(body))

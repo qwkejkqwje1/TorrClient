@@ -271,6 +271,9 @@ func main() {
 		}
 	}()
 
+	// Прогрев кэша ТОП-24 в фоне: при нажатии кнопки список отдаётся мгновенно.
+	go c.preloadTop24()
+
 	if *flagOpen {
 		go func() {
 			time.Sleep(400 * time.Millisecond)

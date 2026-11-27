@@ -50,8 +50,7 @@ ENV = dict(
     GOENV=os.path.join(ROOT, ".go", ".goenv"),
     GOPATH=os.path.join(ROOT, ".go"),
     GOMODCACHE=os.path.join(ROOT, ".gomods"),
-    GOCACHE=os.environ.get("TC_GOCACHE") or os.path.join(
-        os.environ.get("LOCALAPPDATA", os.environ.get("TEMP", "C:/tmp")), "TorrClient", "gocache"),
+    GOCACHE=os.environ.get("TC_GOCACHE") or os.path.join(ROOT, ".go", "gocache"),
 )
 
 # (заголовок, команда, каталог)

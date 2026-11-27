@@ -96,6 +96,8 @@ func (d *DLManager) list() []*DLJob {
 	return out
 }
 
+var dlIDCounter atomic.Int64
+
 // cancel останавливает задачу, если работник ещё бежит.
 func (d *DLManager) cancel(id string) bool {
 	d.mu.Lock()
@@ -104,7 +106,9 @@ func (d *DLManager) cancel(id string) bool {
 	if !ok || j.ended || j.cancel == nil {
 		return false
 	}
-	close(j.cancel)
+	ch := j.cancel
+	j.cancel = nil
+	close(ch)
 	return true
 }
 
@@ -151,7 +155,7 @@ func (c *Comp) apiDownload(w http.ResponseWriter, r *http.Request) {
 			fileName = fmt.Sprintf("download-%d.bin", time.Now().Unix())
 		}
 		job := &DLJob{
-			ID:       fmt.Sprintf("%d", time.Now().UnixNano()),
+			ID:       fmt.Sprintf("%d-%d", time.Now().UnixMilli(), dlIDCounter.Add(1)),
 			Hash:     q.Get("hash"),
 			Index:    q.Get("index"),
 			Name:     q.Get("name"),
@@ -341,11 +345,26 @@ func (d *DLManager) run(job *DLJob, prof *Profile) {
 		}
 	}()
 
+	cancelCh := job.cancel
+	cancelWatchDone := make(chan struct{})
+	defer close(cancelWatchDone)
+	go func() {
+		if cancelCh == nil {
+			return
+		}
+		select {
+		case <-cancelCh:
+			_ = resp.Body.Close()
+		case <-cancelWatchDone:
+		}
+	}()
+
 	for {
 		select {
-		case <-job.cancel:
-			out.Close()
-			os.Remove(job.Path)
+		case <-cancelCh:
+			_ = out.Close()
+			_ = resp.Body.Close()
+			_ = os.Remove(job.Path)
 			d.setStatus(job, "cancelled", "")
 			return
 		default:
@@ -370,6 +389,15 @@ func (d *DLManager) run(job *DLJob, prof *Profile) {
 		if rerr != nil {
 			break
 		}
+	}
+	select {
+	case <-cancelCh:
+		_ = out.Close()
+		_ = resp.Body.Close()
+		_ = os.Remove(job.Path)
+		d.setStatus(job, "cancelled", "")
+		return
+	default:
 	}
 	if rerr != nil {
 		_ = out.Close()

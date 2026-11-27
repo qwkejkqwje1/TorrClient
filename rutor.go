@@ -36,12 +36,14 @@ type rutorItem struct {
 }
 
 var (
-	topMu   sync.Mutex
-	topItem struct {
-		items  []rutorItem
-		source string
-		off    bool
-		t      time.Time
+	topMu       sync.Mutex
+	topFetching chan struct{}
+	topItem     struct {
+		items     []rutorItem
+		source    string
+		off       bool
+		t         time.Time
+		fetchedAt time.Time
 	}
 )
 
@@ -60,9 +62,39 @@ var rutorBaseURL = "https://rutor.info"
 // попытка ограничена таймаутом клиента, и с пятью мёртвыми зеркалами ожидание
 // выросло бы на минуты.
 var rutorMirrorURLs = []string{
-	"https://rutor.la",
 	"https://rutor.is",
+	"https://rutor.la",
 	"https://rutor.top",
+}
+
+var (
+	rutorGoodMu  sync.Mutex
+	rutorGoodURL string
+	rutorGoodAt  time.Time
+)
+
+func getRutorGood() string {
+	rutorGoodMu.Lock()
+	defer rutorGoodMu.Unlock()
+	if rutorGoodURL != "" && time.Since(rutorGoodAt) < 5*time.Minute {
+		return rutorGoodURL
+	}
+	return ""
+}
+
+func setRutorGood(base string) {
+	rutorGoodMu.Lock()
+	rutorGoodURL = base
+	rutorGoodAt = time.Now()
+	rutorGoodMu.Unlock()
+}
+
+func clearRutorGood(ifMatches string) {
+	rutorGoodMu.Lock()
+	if ifMatches == "" || rutorGoodURL == ifMatches {
+		rutorGoodURL = ""
+	}
+	rutorGoodMu.Unlock()
 }
 
 const (
@@ -278,10 +310,14 @@ func (c *searchCacheStore) reset() {
 	c.mu.Lock()
 	c.entries = nil
 	c.mu.Unlock()
+	clearRutorGood("")
 }
 
 // rutorEnabled — rutor включён в настройках (по умолчанию да).
-func rutorEnabled() bool { return !curCfg().RutorOff }
+func rutorEnabled() bool {
+	c := curCfg()
+	return c == nil || !c.RutorOff
+}
 
 // apiRutorSettings — GET: {"enabled":bool}; POST {"enabled":bool} включает или
 // выключает rutor. Кэши выдачи сбрасываются, чтобы выключенный источник не
@@ -303,6 +339,7 @@ func (c *Comp) apiRutorSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		rutorSearch.clear()
+		clearRutorGood("")
 		topMu.Lock()
 		topItem.items = nil
 		topMu.Unlock()
@@ -375,27 +412,82 @@ func (c *Comp) rutorSearch(q string, page, cat int) ([]rutorItem, error) {
 	return items, nil
 }
 
-func (c *Comp) apiTop24(w http.ResponseWriter, r *http.Request) {
-	topMu.Lock()
-	if time.Since(topItem.t) < 5*time.Minute && topItem.items != nil && topItem.off == !rutorEnabled() {
-		items, source := topItem.items, topItem.source
-		topMu.Unlock()
-		jj(w, map[string]any{"ok": true, "items": items, "source": source, "rutor_off": !rutorEnabled()})
-		return
+func topCacheFresh() bool {
+	if topItem.items == nil || topItem.off != !rutorEnabled() {
+		return false
 	}
-	topMu.Unlock()
+	ttl := 5 * time.Minute
+	// Если rutor включён, но прошлый ответ собрался без него (например,
+	// без VPN), держим кэш короче — включённый VPN обновит ТОП сразу.
+	if rutorEnabled() && !strings.Contains(topItem.source, "rutor") {
+		ttl = 30 * time.Second
+	}
+	return time.Since(topItem.t) < ttl
+}
 
-	items, source, err := c.fetchTop24All()
+// getTop24 возвращает закэшированный или свежий ТОП-24. Параллельные запросы
+// объединяются: если сбор уже запущен (например, при прогреве на старте), второй
+// запрос ждёт завершения первого, а не нагружает трекеры дублирующими запросами.
+func (c *Comp) getTop24(forceRefresh bool) ([]rutorItem, string, error) {
+	var minTime time.Time
+	if forceRefresh {
+		minTime = time.Now()
+	}
+	for {
+		topMu.Lock()
+		fresh := topCacheFresh()
+		if forceRefresh && !topItem.fetchedAt.After(minTime) {
+			fresh = false
+		}
+		if fresh {
+			items, source := topItem.items, topItem.source
+			topMu.Unlock()
+			return items, source, nil
+		}
+		ch := topFetching
+		if ch != nil {
+			topMu.Unlock()
+			<-ch
+			continue
+		}
+		ch = make(chan struct{})
+		topFetching = ch
+		started := time.Now()
+		topMu.Unlock()
+
+		items, source, err := c.fetchTop24All()
+
+		topMu.Lock()
+		if err == nil && len(items) > 0 {
+			topItem.items = items
+			topItem.source = source
+			topItem.off = !rutorEnabled()
+			topItem.t = time.Now()
+			topItem.fetchedAt = started
+		}
+		topFetching = nil
+		close(ch)
+		topMu.Unlock()
+
+		return items, source, err
+	}
+}
+
+// preloadTop24 прогревает кэш ТОП-24 сразу при старте программы в фоне:
+// когда пользователь открывает интерфейс и нажимает кнопку, список уже готов
+// в памяти и открывается мгновенно, без ожидания сети.
+func (c *Comp) preloadTop24() {
+	_, _, _ = c.getTop24(false)
+}
+
+func (c *Comp) apiTop24(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	force := r.URL.Query().Get("refresh") == "1"
+	items, source, err := c.getTop24(force)
 	if err != nil {
 		jj(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	topMu.Lock()
-	topItem.items = items
-	topItem.source = source
-	topItem.off = !rutorEnabled()
-	topItem.t = time.Now()
-	topMu.Unlock()
 	jj(w, map[string]any{"ok": true, "items": items, "source": source, "rutor_off": !rutorEnabled()})
 }
 
@@ -499,9 +591,33 @@ func (c *Comp) fetchRutorPage(pageURL string) ([]rutorItem, error) {
 // зеркала. Тест подставляет свой сервер в rutorBaseURL — и первым пробуется
 // он; зеркала тронутся только если он не ответил разбираемым документом.
 func rutorBases() []string {
-	out := make([]string, 0, 1+len(rutorMirrorURLs))
-	out = append(out, strings.TrimRight(rutorBaseURL, "/"))
-	out = append(out, rutorMirrorURLs...)
+	primary := strings.TrimRight(rutorBaseURL, "/")
+	candidates := make([]string, 0, 1+len(rutorMirrorURLs))
+	candidates = append(candidates, primary)
+	for _, m := range rutorMirrorURLs {
+		candidates = append(candidates, strings.TrimRight(m, "/"))
+	}
+	last := getRutorGood()
+	if last == "" {
+		return candidates
+	}
+	inCandidates := false
+	for _, b := range candidates {
+		if b == last {
+			inCandidates = true
+			break
+		}
+	}
+	if !inCandidates || last == primary {
+		return candidates
+	}
+	out := make([]string, 0, len(candidates))
+	out = append(out, last)
+	for _, b := range candidates {
+		if b != last {
+			out = append(out, b)
+		}
+	}
 	return out
 }
 
@@ -517,18 +633,27 @@ func (c *Comp) fetchRutorFrom(path string, docParse func(doc string) []rutorItem
 	// Причины собираются по всем адресам: раньше показывалась только
 	// последняя («rutor.top: 403»), а отказ основного rutor.info терялся.
 	var reasons []string
-	for _, base := range rutorBases() {
+	bases := rutorBases()
+	lastGood := getRutorGood()
+	for _, base := range bases {
 		host := strings.TrimPrefix(base, "https://")
 		doc, err := c.fetchHTML(base + path)
 		if err != nil {
+			if base == lastGood {
+				clearRutorGood(base)
+			}
 			reasons = append(reasons, host+": "+kinozalReason(err.Error()))
 			continue
 		}
 		items := docParse(doc)
 		if len(items) == 0 {
+			if base == lastGood {
+				clearRutorGood(base)
+			}
 			reasons = append(reasons, host+": пустая страница (капча, изменившаяся разметка или ничего не найдено)")
 			continue
 		}
+		setRutorGood(base)
 		return items, nil
 	}
 	if len(reasons) == 0 {

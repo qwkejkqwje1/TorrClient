@@ -156,7 +156,14 @@ func probeServer(p *Profile) (ok bool, reason, ver string) {
 		return false, "адрес не задан", ""
 	}
 	cl := &http.Client{Timeout: 3 * time.Second}
-	resp, err := cl.Get(strings.TrimRight(p.URL, "/") + "/echo")
+	req, err := http.NewRequest("GET", strings.TrimRight(p.URL, "/")+"/echo", nil)
+	if err != nil {
+		return false, err.Error(), ""
+	}
+	if p.User != "" || p.Pass != "" {
+		req.SetBasicAuth(p.User, p.Pass)
+	}
+	resp, err := cl.Do(req)
 	if err != nil {
 		return false, err.Error(), ""
 	}
@@ -233,11 +240,11 @@ func collectReport(cfg *Config, watchOK bool, watchWhy string) *report {
 	// ---------- серверы ----------
 	rep.WatchOK, rep.WatchWhy = watchOK, watchWhy
 	for _, p := range cfg.Profiles {
-		ok, reason, ver := probeServer(p)
-		ds := diagServer{URL: p.URL, OK: ok, Reason: reason, Version: ver, Active: p.ID == cfg.ActiveProfileID}
-		if p != nil {
-			ds.ID, ds.Name = p.ID, p.Name
+		if p == nil {
+			continue
 		}
+		ok, reason, ver := probeServer(p)
+		ds := diagServer{ID: p.ID, Name: p.Name, URL: p.URL, OK: ok, Reason: reason, Version: ver, Active: p.ID == cfg.ActiveProfileID}
 		rep.Servers = append(rep.Servers, ds)
 		if !ok {
 			rep.Problems = append(rep.Problems, reportProblem{Where: "сервер " + p.Name, Reason: reason})

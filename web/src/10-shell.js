@@ -395,8 +395,16 @@ function renderMetaWarn() {
   if (!el) return;
   const text = metaErrText(state.metaError);
   el.classList.toggle('hidden', !text);
-  el.innerHTML = text ? ico('info', 15) + '<span class="tbw-l">' + esc(META_ERR_SHORT[state.metaError] || text) + '</span>' : '';
-  el.title = text ? text + ' — открыть Настройки → TMDB' : '';
+  if (!text) {
+    el.innerHTML = '';
+    el.textContent = '';
+    el.title = '';
+    return;
+  }
+  const label = text + ' · Настроить';
+  el.innerHTML = ico('info', 15) + '<span class="tbw-l">' + esc(label) + '</span>';
+  el.textContent = label;
+  el.title = text + ' — открыть Настройки → TMDB';
 }
 /* Смена ключа отменяет прежние отказы: и заданные впустую вопросы, и
    запомненные «названий серий нет». Без этого свежий ключ не дал бы ничего до

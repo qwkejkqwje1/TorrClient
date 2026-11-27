@@ -103,6 +103,10 @@ func torrentInfoHash(b []byte) (string, error) {
 
 // kinozalLogin входит на Кинозал логином из настроек.
 func kinozalLogin(base string) error {
+	bu, berr := url.Parse(base)
+	if berr != nil || !kinozalCanLogin(bu.Hostname()) {
+		return errors.New("вход разрешён только на официальные или настроенные зеркала Кинозала")
+	}
 	cur := curCfg()
 	if cur == nil || strings.TrimSpace(cur.KinozalUser) == "" || cur.KinozalPass == "" {
 		return errors.New("логин Кинозала не задан")
@@ -133,6 +137,10 @@ func kinozalLogin(base string) error {
 
 // kinozalTorrent скачивает .torrent; при необходимости входит и повторяет.
 func kinozalTorrent(u string) ([]byte, string, error) {
+	pu, perr := url.Parse(u)
+	if perr != nil || !kinozalIsAllowedHost(pu.Hostname()) {
+		return nil, "", errors.New("недопустимый адрес Кинозала")
+	}
 	get := func() ([]byte, error) {
 		req, err := http.NewRequest("GET", u, nil)
 		if err != nil {
@@ -156,7 +164,7 @@ func kinozalTorrent(u string) ([]byte, string, error) {
 	if h, herr := torrentInfoHash(data); herr == nil {
 		return data, h, nil
 	}
-	pu, perr := url.Parse(u)
+	pu, perr = url.Parse(u)
 	if perr != nil {
 		return nil, "", perr
 	}

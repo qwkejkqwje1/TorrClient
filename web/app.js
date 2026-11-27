@@ -1111,8 +1111,16 @@ function renderMetaWarn() {
   if (!el) return;
   const text = metaErrText(state.metaError);
   el.classList.toggle('hidden', !text);
-  el.innerHTML = text ? ico('info', 15) + '<span class="tbw-l">' + esc(META_ERR_SHORT[state.metaError] || text) + '</span>' : '';
-  el.title = text ? text + ' — открыть Настройки → TMDB' : '';
+  if (!text) {
+    el.innerHTML = '';
+    el.textContent = '';
+    el.title = '';
+    return;
+  }
+  const label = text + ' · Настроить';
+  el.innerHTML = ico('info', 15) + '<span class="tbw-l">' + esc(label) + '</span>';
+  el.textContent = label;
+  el.title = text + ' — открыть Настройки → TMDB';
 }
 /* Смена ключа отменяет прежние отказы: и заданные впустую вопросы, и
    запомненные «названий серий нет». Без этого свежий ключ не дал бы ничего до
@@ -2092,8 +2100,9 @@ function continueItems() {
     let it = null;
     // Последней открыли недосмотренную серию — к ней и возвращаемся, даже если
     // плеер не сообщил позицию (отметка с нулём): прежде такая раздача из
-    // полосы выпадала целиком.
-    if (!last.done) it = resume(last);
+    // полосы выпадала целиком. Для фильма же (один файл) нулевая отметка означает,
+    // что просмотр так и не начался.
+    if (!last.done && fileOf(last) && (last.timecode > 0 || files.length > 1)) it = resume(last);
     else if (last.done && fileOf(last)) {
       const vids = files.filter(x => isVideo(x.path));
       const nf = vids.length > 1 ? nextAfter(t, vids, fileOf(last)) : null;
@@ -2103,7 +2112,7 @@ function continueItems() {
       }
     }
     // Последняя серия досмотрена, а следующей нет — но могла остаться начатая.
-    if (!it) { const v = list.find(x => !x.done); if (v) it = resume(v); }
+    if (!it) { const v = list.find(x => !x.done && fileOf(x) && (x.timecode > 0 || files.length > 1)); if (v) it = resume(v); }
     if (it) out.push(it);
   });
   // Раздачи, которые запускали, но позиции демон не знает: берём последнюю по
@@ -3420,13 +3429,15 @@ async function renderSearch(root) {
   $$('[data-hq]').forEach(b => b.addEventListener('click', () => { $('#searchInput').value = b.dataset.hq; doSearch(); }));
   $$('[data-hqx]').forEach(b => b.addEventListener('click', () => { dropSearchHistory(b.dataset.hqx); const c = b.closest('.hq-chip'); if (c) c.remove(); }));
   { const c = $('#hqClear'); if (c) c.addEventListener('click', () => { saveSearchHistory([]); const q = c.closest('.quick'); if (q) q.remove(); }); }
-  $('#top24Btn').addEventListener('click', onTopClick);
+  $('#top24Btn').addEventListener('click', () => onTopClick(true));
   $('#popBtn').addEventListener('click', () => fetchPopular());
   updateTopBtnLabel();
   paintResults($('#searchResults'));
   // Раздел открыт ради рекомендаций — ТОП-24 не загружается поверх них.
+  // Если окно оставалось открытым дольше 5 минут на ТОП-24, при возврате обновляем его.
+  const staleTop = sd.isTop && (Date.now() - (sd.topAt || 0) > 5 * 60000);
   if (state.skipAutoTop) state.skipAutoTop = false;
-  else if (!state.searchState.results.length && !sd.q) onTopClick();
+  else if ((!state.searchState.results.length || staleTop) && !sd.q) onTopClick(false);
 }
 
 // Категории поиска.
@@ -3567,9 +3578,12 @@ function videoOnlyOn() {
    ТОП раздела. Прежде здесь была ветка «источник Кинозал → его фильмы», но
    она читала sd.provider у функции sd() и не срабатывала никогда; теперь
    Кинозал и так входит в ТОП суток. */
-function onTopClick() {
+function onTopClick(manual) {
   const t = topSel();
-  return t.sec ? fetchTopCat(t.sec, t.label) : fetchTop24();
+  // Повторный клик по уже открытому ТОП-24 просит свежие данные мимо кэша
+  // (например, сразу после включения VPN); первый заход берёт прогретый кэш.
+  const force = !!manual && !!state.searchState.isTop;
+  return t.sec ? fetchTopCat(t.sec, t.label) : fetchTop24(force);
 }
 
 // История поиска: хранится 30 запросов (для автодополнения), кнопками
@@ -3629,20 +3643,20 @@ function pushSearchHistory(q) {
 }
 function dropSearchHistory(q) { saveSearchHistory(searchHistoryAll().filter(x => x !== q)); }
 
-async function fetchTop24() {
+async function fetchTop24(force) {
   const button = $('#top24Btn');
   const el = $('#searchResults');
   if (!button) return;
   button.disabled = true; button.textContent = 'Загрузка...';
-  el.innerHTML = skeleton('Сбор ТОП-24 за последние 24 часа…');
+  if (el) el.innerHTML = skeleton('Сбор ТОП-24 за последние 24 часа…');
   let resp = null;
   try {
-    const rr = await fetch('/api/top24');
+    const rr = await fetch(force ? '/api/top24?refresh=1' : '/api/top24');
     resp = await rr.json();
     if (!resp || !resp.ok) throw new Error((resp && resp.error) || 'пустой ответ');
   } catch (e) {
     button.disabled = false; updateTopBtnLabel();
-    el.innerHTML = html`<div class="empty">Не удалось получить ТОП-24: ${e.message}</div>`;
+    if (el) el.innerHTML = html`<div class="empty">Не удалось получить ТОП-24: ${e.message}</div>`;
     return;
   }
   const items = (resp.items || []).map(r => row2res(r, 'top24')).filter(x => x !== null);
@@ -3654,6 +3668,8 @@ async function fetchTop24() {
   state.searchState.results = items;
   state.searchState.q = '';
   state.searchState.topLabel = '';
+  state.searchState.isTop = true;
+  state.searchState.topAt = Date.now();
   state.searchState.showAnyQual = false;
   moreSources = {};
   state.top24Hash = resp.hash || '';
@@ -3689,6 +3705,7 @@ async function fetchTopCat(sec, label) {
   state.searchState.results = items;
   state.searchState.q = '';
   state.searchState.topLabel = label;
+  state.searchState.isTop = false;
   state.searchState.showAnyQual = false;
   moreSources = {};
   state.top24Hash = '';
@@ -3764,6 +3781,7 @@ async function doSearch() {
   const q = parts.q;
   state.searchState.q = raw; // в поле остаётся то, что ввёл пользователь
   state.searchState.topLabel = '';
+  state.searchState.isTop = false;
   if (!q) return toast('Введите запрос', true);
   const prov = state.searchState.provider;
   // Категория уходит на трекер отдельным полем адреса, а не словом запроса:
@@ -4146,6 +4164,7 @@ async function fetchPopular() {
     ss.results = items;
     ss.q = '';
     ss.topLabel = POP_LABEL;
+    ss.isTop = false;
     ss.showAnyQual = false;
     state.top24Hash = '';
     moreSources = { popular: { query: '', page: 0, count: resp.has_more ? 1 : 0, cat } };
@@ -4722,6 +4741,11 @@ function forgetPoster(c) {
   if (!posterStore.delete(k)) return false;
   savePosterStoreSoon();
   return true;
+}
+function forgetPosters() {
+  posterStore.clear();
+  posterStoreLoaded = true;
+  savePosterStoreSoon();
 }
 function ratingFor(t) {
   return ratingStore.get(posterKey(cleanSearchTitle(t.title || t.name || ''))) || null;
@@ -11041,10 +11065,10 @@ function renderSettings(root) {
       caps.search && 'обычный', caps.tv_search && 'сериалы', caps.movie_search && 'фильмы',
       caps.music_search && 'музыка', caps.book_search && 'книги',
     ].filter(Boolean).join(', ');
-    const bits = [`<b>${res.name || 'Индексатор'}</b> ${res.ok ? 'отвечает' : 'не отвечает'} за ${res.ms || 0} мс`];
-    if (res.ok) bits.push(`раздач на пробный запрос: ${res.items}${kinds ? ' · поиск: ' + kinds : ''}`);
-    if ((res.notes || []).length) bits.push('<div class="page-sub" style="margin-top:4px">' + res.notes.join('<br>') + '</div>');
-    if (!res.ok && res.error) bits.push(`<div style="color:#c0392b;margin-top:4px">${res.error}</div>`);
+    const bits = [`<b>${esc(res.name || 'Индексатор')}</b> ${res.ok ? 'отвечает' : 'не отвечает'} за ${Number(res.ms) || 0} мс`];
+    if (res.ok) bits.push(`раздач на пробный запрос: ${Number(res.items) || 0}${kinds ? ' · поиск: ' + esc(kinds) : ''}`);
+    if ((res.notes || []).length) bits.push('<div class="page-sub" style="margin-top:4px">' + res.notes.map(esc).join('<br>') + '</div>');
+    if (!res.ok && res.error) bits.push(`<div style="color:#c0392b;margin-top:4px">${esc(res.error)}</div>`);
     $('#tzNote').innerHTML = bits.join(' ');
   };
   const tzFromForm = () => ({
@@ -11231,7 +11255,7 @@ const SET_SYNONYMS = { плеер: 'vlc mpc potplayer mpv', язык: 'озву�
 function setNorm(v) { return String(v || '').toLowerCase().replace(/ё/g, 'е'); }
 function initSettingsFilter(root) {
   const inp = $('#setFilter'); if (!inp) return;
-  const bar = inp.closest('.toolbar'); if (bar) bar.classList.add('set-sticky');
+  const bar = inp.closest ? inp.closest('.toolbar') : null; if (bar) bar.classList.add('set-sticky');
   const cards = [...root.querySelectorAll('.card')];
   const textOf = el => setNorm(el.textContent + ' ' + [...el.querySelectorAll('input,textarea,select,button,[title]')]
     .map(x => (x.placeholder || '') + ' ' + (x.title || '') + ' ' + (x.tagName === 'SELECT' ? [...x.options].map(o => o.text).join(' ') : '')).join(' '));

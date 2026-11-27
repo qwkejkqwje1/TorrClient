@@ -300,7 +300,7 @@ func (c *Comp) apiTogetherPlayer(w http.ResponseWriter, r *http.Request) {
 		}
 		err = s.ctl.seek(ctx, cmd.Val)
 	case "rate":
-		if cmd.Val < 0.5 || cmd.Val > 2 {
+		if math.IsNaN(cmd.Val) || cmd.Val < 0.5 || cmd.Val > 2 {
 			writeJSONError(w, http.StatusBadRequest, "скорость вне 0.5–2")
 			return
 		}

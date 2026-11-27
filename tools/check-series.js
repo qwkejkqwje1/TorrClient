@@ -37,6 +37,7 @@ const node = () => {
     setAttribute() {}, getAttribute: () => null, click() {},
     querySelector(sel) { if (!kids[sel]) kids[sel] = node(); return kids[sel]; },
     querySelectorAll: () => [],
+    closest: () => null,
   };
 };
 
@@ -644,7 +645,7 @@ call('state.viewed = [];');
   const tileStored = String(call('tile(state.lib[0])'));
   check(tileStored.includes('>7.9</span>'), 'плитка рисует оценку TMDB сразу');
   check(tileStored.includes('>8.1</span>'), 'и оценку IMDb рядом');
-  check(tileStored.includes(poster), 'вместе с постером');
+  check(tileStored.includes(poster) || tileStored.includes(call('pimg(' + JSON.stringify(poster) + ')')), 'вместе с постером');
 
   /* Ответ без постера или без оценки не должен отменять уже найденное: отказ
      сервиса — не повод забыть то, что нашлось в прошлый раз. */

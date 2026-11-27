@@ -44,7 +44,7 @@ const (
 
 var imgPrune sync.Mutex
 
-func imgCacheDir() string { return filepath.Join(dataDir(), "cache", "img") }
+func imgCacheDir() string { return filepath.Join(cacheDir(), "cache", "img") }
 
 func imgCacheFile(p string) string {
 	h := sha1.Sum([]byte(p))
@@ -115,10 +115,7 @@ func (c *Comp) apiImg(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if os.MkdirAll(imgCacheDir(), 0o755) == nil {
-			tmp := file + ".tmp"
-			if os.WriteFile(tmp, body, 0o644) == nil {
-				_ = os.Rename(tmp, file)
-			}
+			_ = writeFileAtomic(file, body, 0o644)
 			go pruneImgCache()
 		}
 	}

@@ -762,6 +762,18 @@ func (c *Comp) apiPositions(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "нужен hash")
 			return
 		}
+		if in.FileIndex < 0 {
+			writeJSONError(w, http.StatusBadRequest, "неверный file_index")
+			return
+		}
+		if in.TimeCode != nil && (math.IsNaN(*in.TimeCode) || math.IsInf(*in.TimeCode, 0) || *in.TimeCode < 0) {
+			writeJSONError(w, http.StatusBadRequest, "неверный timecode")
+			return
+		}
+		if math.IsNaN(in.Duration) || math.IsInf(in.Duration, 0) || in.Duration < 0 {
+			writeJSONError(w, http.StatusBadRequest, "неверная duration")
+			return
+		}
 		mark, _ := viewedMarks.get(in.Hash, in.FileIndex)
 		if in.TimeCode != nil {
 			mark.Pos = *in.TimeCode

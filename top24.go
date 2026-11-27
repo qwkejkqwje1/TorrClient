@@ -13,6 +13,7 @@ package main
 // индексаторы (JacRed, Jackett), и от каждого берётся лучшая раздача.
 
 import (
+	"context"
 	"errors"
 	"sort"
 	"strings"
@@ -124,26 +125,62 @@ func (c *Comp) fetchTop24All() ([]rutorItem, string, error) {
 			ich <- topPart{items, err}
 		}()
 	}
-	var rut, kz, idx topPart
-	if useRutor {
-		rut = <-rch
-	} else {
+	var (
+		rut, kz, idx        topPart
+		rchCh, kchCh, ichCh = rch, kch, ich
+	)
+	if !useRutor {
 		rut.err = errRutorOff
+		rchCh = nil
 	}
-	deadline := time.After(top24Wait)
-	select {
-	case kz = <-kch:
-	case <-deadline:
-		kz.err = errors.New("кинозал не ответил вовремя")
-	}
-	if useIdx {
-		select {
-		case idx = <-ich:
-		case <-deadline:
-			idx.err = errors.New("индексаторы не ответили вовремя")
-		}
-	} else {
+	if !useIdx {
 		idx.err = errors.New("индексаторы не подключены (Настройки → Torznab, например JacRed)")
+		ichCh = nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), top24Wait)
+	defer cancel()
+	var graceCh <-chan time.Time
+
+	for rchCh != nil || kchCh != nil || ichCh != nil {
+		select {
+		case rut = <-rchCh:
+			rchCh = nil
+			// Если rutor уже вернул раздачи, даём Кинозалу и индексаторам
+			// короткое окно (2 с) на дополнение, чтобы мёртвые зеркала не
+			// задерживали показ ТОП-24 на 10–20 секунд.
+			if rut.err == nil && len(rut.items) > 0 && graceCh == nil && (kchCh != nil || ichCh != nil) {
+				t := time.NewTimer(2 * time.Second)
+				defer t.Stop()
+				graceCh = t.C
+			}
+		case kz = <-kchCh:
+			kchCh = nil
+		case idx = <-ichCh:
+			ichCh = nil
+		case <-graceCh:
+			if kchCh != nil {
+				kz.err = errors.New("кинозал не успел дополнить ТОП")
+				kchCh = nil
+			}
+			if ichCh != nil {
+				idx.err = errors.New("индексаторы не успели дополнить ТОП")
+				ichCh = nil
+			}
+		case <-ctx.Done():
+			if rchCh != nil {
+				rut.err = errors.New("rutor не ответил вовремя")
+				rchCh = nil
+			}
+			if kchCh != nil {
+				kz.err = errors.New("кинозал не ответил вовремя")
+				kchCh = nil
+			}
+			if ichCh != nil {
+				idx.err = errors.New("индексаторы не ответили вовремя")
+				ichCh = nil
+			}
+		}
 	}
 	var (
 		lists   [][]rutorItem
@@ -296,25 +333,19 @@ func errText(err error, empty string) string {
 
 // top24FromRutor — блок «Топ за 24 часа» и свежие раздачи видеоразделов rutor.
 func (c *Comp) top24FromRutor() ([]rutorItem, error) {
+	// Сначала забираем /top/1: если основной домен заблокирован без VPN, один
+	// проход находит живое зеркало (setRutorGood), и восемь запросов по
+	// разделам не бьются разом в мёртвые домены. Если не ответил ни один —
+	// выходим сразу, не нагружая сеть.
+	block, topErr := c.fetchRutorTop()
+	if topErr != nil && !strings.Contains(topErr.Error(), "пустая страница") {
+		return nil, topErr
+	}
 	var (
 		mu    sync.Mutex
 		wg    sync.WaitGroup
-		block []rutorItem
 		fresh [][]rutorItem
-		errs  []string
 	)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		items, err := c.fetchRutorTop()
-		mu.Lock()
-		defer mu.Unlock()
-		if err != nil {
-			errs = append(errs, err.Error())
-			return
-		}
-		block = items
-	}()
 	now := time.Now()
 	for _, cat := range top24Cats {
 		wg.Add(1)
@@ -341,11 +372,10 @@ func (c *Comp) top24FromRutor() ([]rutorItem, error) {
 	if len(block) > 0 || len(fresh) > 0 {
 		return mergeTop(append([][]rutorItem{block}, fresh...)...), nil
 	}
-	reason := "rutor не отвечает"
-	if len(errs) > 0 {
-		reason = errs[0]
+	if topErr != nil {
+		return nil, topErr
 	}
-	return nil, errors.New(reason)
+	return nil, errors.New("rutor не отвечает")
 }
 
 // top24FromIndexers — ТОП суток через индексаторы. С ключом TMDB это тренды дня,

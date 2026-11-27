@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -112,5 +114,154 @@ func TestRutorOffGatesAndPopularFallsBack(t *testing.T) {
 func TestTorznabCatForRutor(t *testing.T) {
 	if torznabCatForRutor(1) != "2000" || torznabCatForRutor(4) != "5000" || torznabCatForRutor(0) != "" {
 		t.Error("соответствие категорий rutor и Torznab нарушено")
+	}
+}
+
+// Когда rutor уже отдал свежие раздачи, мёртвые зеркала Кинозала не держат
+// ТОП-24 дольше короткого окна ожидания (2 с).
+func TestTop24DoesNotStallOnSlowKinozal(t *testing.T) {
+	doc := loadFixture(t, "rutor_top.html")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprint(w, doc)
+	}))
+	defer srv.Close()
+
+	oldBase, oldMirrors := rutorBaseURL, rutorMirrorURLs
+	rutorBaseURL, rutorMirrorURLs = srv.URL, nil
+	t.Cleanup(func() {
+		rutorBaseURL, rutorMirrorURLs = oldBase, oldMirrors
+		resetRutorCache()
+	})
+	resetRutorCache()
+	setCfg(defaultConfig())
+	t.Cleanup(func() { setCfg(defaultConfig()) })
+
+	kzDone := make(chan struct{})
+	defer close(kzDone)
+	savedKZ := top24KinozalSource
+	t.Cleanup(func() { top24KinozalSource = savedKZ })
+	top24KinozalSource = func(*Comp) ([]rutorItem, error) {
+		select {
+		case <-time.After(10 * time.Second):
+		case <-kzDone:
+		}
+		return nil, fmt.Errorf("slow kz")
+	}
+
+	start := time.Now()
+	items, src, err := (&Comp{}).fetchTop24All()
+	elapsed := time.Since(start)
+	if err != nil || src != "rutor" || len(items) == 0 {
+		t.Fatalf("ожидали ТОП от rutor: err=%v src=%q len=%d", err, src, len(items))
+	}
+	if elapsed >= 4*time.Second {
+		t.Fatalf("ТОП ждал медленный Кинозал слишком долго: %v", elapsed)
+	}
+}
+
+// apiTop24 не должен кэшироваться на стороне браузера (Cache-Control: no-store),
+// параллельные запросы сливаются в один, а ?refresh=1 принудительно обновляет кэш.
+func TestTop24ApiNoStoreAndRefresh(t *testing.T) {
+	setCfg(&Config{RutorOff: true})
+	t.Cleanup(func() { setCfg(defaultConfig()) })
+	topMu.Lock()
+	topItem.items = nil
+	topItem.t = time.Time{}
+	topItem.fetchedAt = time.Time{}
+	topMu.Unlock()
+
+	var hits atomic.Int32
+	savedKZ := top24KinozalSource
+	t.Cleanup(func() { top24KinozalSource = savedKZ })
+	top24KinozalSource = func(*Comp) ([]rutorItem, error) {
+		n := hits.Add(1)
+		time.Sleep(40 * time.Millisecond)
+		return []rutorItem{{Title: fmt.Sprintf("Film %d", n), Seed: int(n), Link: "https://k/details.php?id=1"}}, nil
+	}
+
+	c := &Comp{}
+	var wg sync.WaitGroup
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c.preloadTop24()
+		}()
+	}
+	wg.Wait()
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("параллельные запросы прогрева должны слиться в 1, было %d", got)
+	}
+
+	rec := httptest.NewRecorder()
+	c.apiTop24(rec, httptest.NewRequest("GET", "/api/top24", nil))
+	if rec.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("Cache-Control=%q, ожидался no-store", rec.Header().Get("Cache-Control"))
+	}
+	if hits.Load() != 1 {
+		t.Errorf("обычный запрос должен брать кэш прогрева, hits=%d", hits.Load())
+	}
+
+	rec2 := httptest.NewRecorder()
+	c.apiTop24(rec2, httptest.NewRequest("GET", "/api/top24?refresh=1", nil))
+	if hits.Load() != 2 || !strings.Contains(rec2.Body.String(), "Film 2") {
+		t.Errorf("refresh=1 не обновил кэш: hits=%d body=%s", hits.Load(), rec2.Body.String())
+	}
+}
+
+// После успеха зеркала последующие запросы rutor сразу идут к нему,
+// а при отказе этого зеркала возвращаются к перебору остальных.
+func TestRutorRemembersWorkingMirror(t *testing.T) {
+	doc := loadFixture(t, "rutor_top.html")
+	var brokenHits, mirrorHits atomic.Int32
+	var failMirror atomic.Bool
+	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		brokenHits.Add(1)
+		http.Error(w, "down", http.StatusInternalServerError)
+	}))
+	defer broken.Close()
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mirrorHits.Add(1)
+		if failMirror.Load() {
+			http.Error(w, "mirror down", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprint(w, doc)
+	}))
+	defer mirror.Close()
+
+	oldBase, oldMirrors := rutorBaseURL, rutorMirrorURLs
+	rutorBaseURL, rutorMirrorURLs = broken.URL, []string{mirror.URL}
+	t.Cleanup(func() {
+		rutorBaseURL, rutorMirrorURLs = oldBase, oldMirrors
+		resetRutorCache()
+	})
+	resetRutorCache()
+	setCfg(defaultConfig())
+	t.Cleanup(func() { setCfg(defaultConfig()) })
+
+	c := &Comp{}
+	if _, err := c.fetchRutorTop(); err != nil {
+		t.Fatalf("первый запрос: %v", err)
+	}
+	if brokenHits.Load() != 1 || mirrorHits.Load() != 1 {
+		t.Fatalf("ожидали 1+1, получили broken=%d mirror=%d", brokenHits.Load(), mirrorHits.Load())
+	}
+	// Второй запрос должен сразу пойти в запомненное зеркало, минуя broken.
+	if _, err := c.fetchRutorTop(); err != nil {
+		t.Fatalf("второй запрос: %v", err)
+	}
+	if brokenHits.Load() != 1 || mirrorHits.Load() != 2 {
+		t.Fatalf("должно запомниться рабочее зеркало: broken=%d mirror=%d", brokenHits.Load(), mirrorHits.Load())
+	}
+	// При отказе запомненного зеркала оно забывается и снова пробуется основной адрес.
+	failMirror.Store(true)
+	if _, err := c.fetchRutorTop(); err == nil {
+		t.Fatal("ожидали ошибку при отказе всех адресов")
+	}
+	if got := getRutorGood(); got != "" {
+		t.Fatalf("отказавшее зеркало должно забываться, осталось %q", got)
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // maxStatusBody — предел ответа о состоянии раздачи. Список файлов большой
@@ -293,6 +294,9 @@ func playlistName(s string) string {
 	}
 	if len(s) > 80 {
 		s = s[:80]
+		for len(s) > 0 && !utf8.ValidString(s) {
+			s = s[:len(s)-1]
+		}
 	}
 	return s + ".m3u"
 }

@@ -63,6 +63,80 @@ func kinozalIsOfficial(host string) bool {
 	return false
 }
 
+// kinozalIsAllowedHost проверяет, принадлежит ли адрес списку зеркал Кинозала
+// (официальным, неофициальным или заданным пользователем). Это защищает от SSRF
+// при запросах к трекеру.
+func kinozalIsAllowedHost(host string) bool {
+	host = strings.TrimPrefix(strings.TrimPrefix(host, "https://"), "http://")
+	if i := strings.IndexByte(host, '/'); i >= 0 {
+		host = host[:i]
+	}
+	if i := strings.IndexByte(host, ':'); i >= 0 {
+		host = host[:i]
+	}
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" {
+		return false
+	}
+	for _, h := range kinozalHosts {
+		if strings.EqualFold(h, host) {
+			return true
+		}
+	}
+	cur := curCfg()
+	if cur != nil {
+		for _, h := range cur.KinozalHosts {
+			h = strings.TrimPrefix(strings.TrimPrefix(h, "https://"), "http://")
+			if i := strings.IndexByte(h, '/'); i >= 0 {
+				h = h[:i]
+			}
+			if i := strings.IndexByte(h, ':'); i >= 0 {
+				h = h[:i]
+			}
+			if strings.EqualFold(strings.TrimSpace(h), host) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// kinozalCanLogin проверяет, разрешено ли передавать учетные данные на этот хост.
+// Пароль передаётся только на официальные домены Кинозала или явно доверенные
+// пользователем адреса из настроек, но никогда на сторонние зеркала по умолчанию.
+func kinozalCanLogin(host string) bool {
+	host = strings.TrimPrefix(strings.TrimPrefix(host, "https://"), "http://")
+	if i := strings.IndexByte(host, '/'); i >= 0 {
+		host = host[:i]
+	}
+	if i := strings.IndexByte(host, ':'); i >= 0 {
+		host = host[:i]
+	}
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" {
+		return false
+	}
+	if kinozalIsOfficial(host) {
+		return true
+	}
+	cur := curCfg()
+	if cur != nil {
+		for _, h := range cur.KinozalHosts {
+			h = strings.TrimPrefix(strings.TrimPrefix(h, "https://"), "http://")
+			if i := strings.IndexByte(h, '/'); i >= 0 {
+				h = h[:i]
+			}
+			if i := strings.IndexByte(h, ':'); i >= 0 {
+				h = h[:i]
+			}
+			if strings.EqualFold(strings.TrimSpace(h), host) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // kinozalLastGood — зеркало, которое ответило последним. Следующий поиск
 // начинается с него: иначе каждый запрос заново ждал бы отказов мёртвых.
 var kinozalLastGood atomic.Value // string: "https://host"
@@ -433,6 +507,11 @@ func (c *Comp) apiKinozalAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
 		writeJSONError(w, http.StatusBadRequest, "bad url")
+		return
+	}
+	pu, perr := url.Parse(u)
+	if perr != nil || !kinozalIsAllowedHost(pu.Hostname()) {
+		writeJSONError(w, http.StatusBadRequest, "недопустимый адрес Кинозала")
 		return
 	}
 	data, hash, err := kinozalTorrent(u)
