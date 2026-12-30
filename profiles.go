@@ -328,12 +328,12 @@ func (c *Comp) apiPlayer(w http.ResponseWriter, r *http.Request) {
 			// Интерфейс передаёт выбор сам; если не передал (запуск с телефона,
 			// из старой вкладки) — берётся запомненный выбор для этого сериала.
 			wantDub := r.Form.Get("dub")
-			if wantDub == "" && hash != "" {
+			if !r.Form.Has("dub") && hash != "" {
 				wantDub = dubPref(cleanSubQuery(title))
 			}
 			dub, dubArgs := planDubLaunch(p.Key, hash, index, wantDub, probeStreams)
 			args = append(args, dubArgs...)
-			resume, watching, err := c.startPlayer(p, args, hash, index, resumeOf(hash, index))
+			resume, watching, err := c.startPlayer(p, args, hash, index, resumeOf(hash, index), wantDub)
 			if err != nil {
 				writeJSONError(w, http.StatusBadGateway, "плеер не запустился: "+err.Error())
 				return

@@ -7,6 +7,7 @@ import (
 	"net"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -35,7 +36,7 @@ func TestOsdSafe(t *testing.T) {
 }
 
 // fakeMpv отвечает на команды так, как mpv: с событиями между ответами.
-func fakeMpv(t *testing.T) (string, *[]string) {
+func fakeMpv(t *testing.T) (string, func() string) {
 	dir := t.TempDir()
 	sock := filepath.Join(dir, "mpv.sock")
 	l, err := net.Listen("unix", sock)
@@ -43,6 +44,7 @@ func fakeMpv(t *testing.T) (string, *[]string) {
 		t.Skip("unix-сокеты недоступны:", err)
 	}
 	t.Cleanup(func() { l.Close() })
+	var mu sync.Mutex
 	var seen []string
 	go func() {
 		for {
@@ -63,7 +65,9 @@ func fakeMpv(t *testing.T) (string, *[]string) {
 						ID      int   `json:"request_id"`
 					}
 					_ = json.Unmarshal(line, &req)
+					mu.Lock()
 					seen = append(seen, string(line))
+					mu.Unlock()
 					c.Write([]byte(`{"event":"property-change"}` + "\n"))
 					var data any
 					if len(req.Command) > 1 && req.Command[0] == "get_property" {
@@ -76,6 +80,8 @@ func fakeMpv(t *testing.T) (string, *[]string) {
 							data = true
 						case "speed":
 							data = 1.0
+						case "track-list":
+							data = []map[string]any{{"type": "video", "id": 1}, {"type": "audio", "id": 2, "title": "TVShows"}, {"type": "audio", "id": 7, "title": "LostFilm"}}
 						case "path":
 							data = "http://x/stream?index=3"
 						}
@@ -86,7 +92,7 @@ func fakeMpv(t *testing.T) (string, *[]string) {
 			}(conn)
 		}
 	}()
-	return sock, &seen
+	return sock, func() string { mu.Lock(); defer mu.Unlock(); return strings.Join(seen, "") }
 }
 
 func TestMpvCtl(t *testing.T) {
@@ -105,7 +111,7 @@ func TestMpvCtl(t *testing.T) {
 	if err := ctl.osd(context.Background(), "привет", 3000); err != nil {
 		t.Fatal(err)
 	}
-	all := strings.Join(*seen, "")
+	all := seen()
 	if !strings.Contains(all, `["set_property","pause",false]`) || !strings.Contains(all, `"show-text"`) {
 		t.Fatalf("команды не дошли: %s", all)
 	}

@@ -802,13 +802,27 @@ call('state.viewed = [];');
   try {
     await ctx.onTopClick(false);
     await ctx.onTopClick(true);
-    check(topCalls.filter(u => u.startsWith('/api/top')).join(',') === '/api/top24,/api/top24?refresh=1',
+    check(topCalls.filter(u => u.startsWith('/api/top')).join(',') === '/api/top24?early=1,/api/top24?early=1&refresh=1',
       'выбранная категория не подменяет суточный ТОП, повторный клик обновляет его');
     check(topBox.innerHTML.includes('6 из 7') && topBox.innerHTML.includes('topVariantsBtn') && call('state.searchState.results.length') === 7,
       'все версии доступны, старые слова-исключения не действуют');
     call('state.searchState.allTopVariants = true');
     ctx.paintResults(topBox);
     check(topBox.innerHTML.includes('Свернуть версии') && topBox.innerHTML.includes('за последние 24 часа (7)'), 'все версии возвращаются без повторной загрузки');
+    let calls = 0;
+    sandbox.fetch = async url => {
+      if (!url.startsWith('/api/top24')) return { ok:true, json:async () => ({ok:false}) };
+      calls++;
+      if (calls === 1) return {json:async () => ({ok:true, pending:true, source:'kinozal', items:top30.slice(0,2)})};
+      check(url === '/api/top24' && call('state.searchState.results.length') === 2,
+        'первые раздачи показаны до завершения сбора, дополнение не форсирует новый сбор');
+      return {json:async () => ({ok:true, source:'rutor+kinozal', items:top30})};
+    };
+    await ctx.onTopClick(true);
+    check(calls === 2 && call('state.searchState.results.length') === 30, 'итоговый ТОП заменяет первый снимок без потерь');
+    call('dubState.studios = ["LostFilm", "TVShows"]; dubState.prefs = {"линия":"LostFilm"}');
+    check(call(`dubFor('Линия / Line / Сезон 3')`) === 'LostFilm', 'выбор сохраняется при смене сезона');
+    check(call(`voicePicker('LostFilm')`).includes('value="LostFilm" selected'), 'выбранная студия видна в списке серий');
   } finally {
     sandbox.fetch = wasTopFetch;
     call('$("#searchCat").value = ""; state.searchState.allTopVariants = false');

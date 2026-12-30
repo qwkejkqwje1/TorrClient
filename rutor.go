@@ -3,6 +3,7 @@ package main
 // Источник rutor: поиск, ТОП-24, ТОП по категории и разбор выдачи.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"html"
@@ -39,7 +40,7 @@ type rutorItem struct {
 
 var (
 	topMu       sync.Mutex
-	topFetching chan struct{}
+	topFetching *topFlight
 	topItem     struct {
 		items     []rutorItem
 		source    string
@@ -427,65 +428,78 @@ func topCacheFresh() bool {
 	return time.Since(topItem.t) < ttl
 }
 
-// getTop24 возвращает закэшированный или свежий ТОП-24. Параллельные запросы
-// объединяются: если сбор уже запущен (например, при прогреве на старте), второй
-// запрос ждёт завершения первого, а не нагружает трекеры дублирующими запросами.
-func (c *Comp) getTop24(forceRefresh bool) ([]rutorItem, string, error) {
-	var minTime time.Time
-	if forceRefresh {
-		minTime = time.Now()
+// Прогрев и нажатия делят один сбор. Первый снимок не попадает в кэш:
+// повторный запрос интерфейса получит полный список, включая дополнения.
+type topFlight struct {
+	first, done         chan struct{}
+	early, items        []rutorItem
+	earlySource, source string
+	err                 error
+	off                 bool
+}
+
+func (c *Comp) startTop(force bool) *topFlight {
+	topMu.Lock()
+	defer topMu.Unlock()
+	off := !rutorEnabled()
+	if topFetching != nil && topFetching.off == off {
+		return topFetching
 	}
-	for {
-		topMu.Lock()
-		fresh := topCacheFresh()
-		if forceRefresh && !topItem.fetchedAt.After(minTime) {
-			fresh = false
-		}
-		if fresh {
-			items, source := topItem.items, topItem.source
-			topMu.Unlock()
-			return items, source, nil
-		}
-		ch := topFetching
-		if ch != nil {
-			topMu.Unlock()
-			<-ch
-			continue
-		}
-		ch = make(chan struct{})
-		topFetching = ch
-		started := time.Now()
-		topMu.Unlock()
-
-		items, source, err := c.fetchTop24All()
-
-		topMu.Lock()
-		if err == nil && len(items) > 0 {
-			topItem.items = items
-			topItem.source = source
-			topItem.off = !rutorEnabled()
-			topItem.t = time.Now()
-			topItem.fetchedAt = started
-		}
-		topFetching = nil
-		close(ch)
-		topMu.Unlock()
-
-		return items, source, err
+	f := &topFlight{first: make(chan struct{}), done: make(chan struct{}), off: off}
+	if !force && topCacheFresh() {
+		f.items, f.source = topItem.items, topItem.source
+		close(f.done)
+		return f
 	}
+	topFetching = f
+	started := time.Now()
+	go func() {
+		f.items, f.source, f.err = c.collectTop24(func(rows []rutorItem, src string) {
+			f.early, f.earlySource = rows, src
+			close(f.first)
+		})
+		topMu.Lock()
+		defer topMu.Unlock()
+		if topFetching == f {
+			topFetching = nil
+			if f.err == nil && len(f.items) > 0 && off == !rutorEnabled() {
+				topItem.items, topItem.source, topItem.off = f.items, f.source, off
+				topItem.t, topItem.fetchedAt = time.Now(), started
+			}
+		}
+		close(f.done)
+	}()
+	return f
 }
 
 // preloadTop24 прогревает кэш ТОП-24 сразу при старте программы в фоне:
 // когда пользователь открывает интерфейс и нажимает кнопку, список уже готов
 // в памяти и открывается мгновенно, без ожидания сети.
 func (c *Comp) preloadTop24() {
-	_, _, _ = c.getTop24(false)
+	<-c.startTop(false).done
 }
 
 func (c *Comp) apiTop24(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	force := r.URL.Query().Get("refresh") == "1"
-	items, source, err := c.getTop24(force)
+	f := c.startTop(force)
+	var first <-chan struct{}
+	if r.URL.Query().Get("early") == "1" {
+		first = f.first
+	}
+	select {
+	case <-r.Context().Done():
+		return
+	case <-first:
+		select {
+		case <-f.done:
+		default:
+			jj(w, map[string]any{"ok": true, "items": f.early, "source": f.earlySource, "pending": true, "rutor_off": f.off})
+			return
+		}
+	case <-f.done:
+	}
+	items, source, err := f.items, f.source, f.err
 	if err != nil {
 		jj(w, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -543,7 +557,10 @@ var topcatKinozalSource = func(c *Comp, cat int) ([]rutorItem, error) {
 // суток занимает ровно первые 30, а обрезка по 40 подмешивала в ТОП-24 десять
 // строк категорийных топов — частью месячной давности.
 func (c *Comp) fetchRutorTop() ([]rutorItem, error) {
-	items, err := c.fetchRutorFrom("/top/1", func(doc string) []rutorItem {
+	return c.fetchRutorTopCtx(context.Background())
+}
+func (c *Comp) fetchRutorTopCtx(ctx context.Context) ([]rutorItem, error) {
+	items, err := c.fetchRutorFromCtx(ctx, "/top/1", func(doc string) []rutorItem {
 		if i := strings.Index(doc, rutorTopCategoryHeader); i > 0 {
 			doc = doc[:i]
 		} else {
@@ -629,6 +646,9 @@ func rutorBases() []string {
 // ответить живое зеркало. Если не ответил ни один — ошибка с причиной
 // последней попытки и числом проверенных адресов.
 func (c *Comp) fetchRutorFrom(path string, docParse func(doc string) []rutorItem) ([]rutorItem, error) {
+	return c.fetchRutorFromCtx(context.Background(), path, docParse)
+}
+func (c *Comp) fetchRutorFromCtx(ctx context.Context, path string, docParse func(doc string) []rutorItem) ([]rutorItem, error) {
 	if !rutorEnabled() {
 		return nil, errRutorOff
 	}
@@ -639,7 +659,10 @@ func (c *Comp) fetchRutorFrom(path string, docParse func(doc string) []rutorItem
 	lastGood := getRutorGood()
 	for _, base := range bases {
 		host := strings.TrimPrefix(base, "https://")
-		doc, err := c.fetchHTML(base + path)
+		doc, err := c.fetchHTMLCtx(ctx, base+path)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err != nil {
 			if base == lastGood {
 				clearRutorGood(base)
@@ -675,7 +698,10 @@ func (c *Comp) fetchRutorFrom(path string, docParse func(doc string) []rutorItem
 // неразрывный пробел пробелом: живой трекер разделяет им день, месяц и год в
 // дате, и без замены дата и размер не читались.
 func (c *Comp) fetchHTML(pageURL string) (string, error) {
-	req, err := http.NewRequest("GET", pageURL, nil)
+	return c.fetchHTMLCtx(context.Background(), pageURL)
+}
+func (c *Comp) fetchHTMLCtx(ctx context.Context, pageURL string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", pageURL, nil)
 	if err != nil {
 		return "", err
 	}

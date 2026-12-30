@@ -820,14 +820,14 @@ type playerSession struct {
 	fileID int
 	poll   func(ctx context.Context) (playerReading, error)
 	// seek — переход на позицию текущего файла; nil — плеер не умеет.
-	seek func(ctx context.Context, pos float64) error
-	// names — имена файлов раздачи → номер: VLC и MPC сообщают имя, а не адрес.
+	seek  func(ctx context.Context, pos float64) error
 	names map[string]int
 	// fetchNames — повторный запрос имён, если при запуске их не было.
 	fetchNames func() map[string]int
 	namesAt    time.Time
 	// seeked — файлы, которые уже переведены на сохранённую позицию.
 	seeked map[int]bool
+	voice  *seriesVoice
 }
 
 // streamIndex достаёт номер файла из адреса потока (…&index=N&…).
@@ -938,7 +938,11 @@ func (c *Comp) watchPlayer(ctx context.Context, s *playerSession, done <-chan st
 	go func() {
 		playersWatching.Add(1)
 		defer playersWatching.Add(-1)
-		ticker := time.NewTicker(watchInterval)
+		interval := watchInterval
+		if s.voice != nil {
+			interval = time.Second
+		}
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		// Отметка живёт в памяти и раз в полминуты идёт на диск (viewedFlushDue):
 		// писать файл на каждый замер незачем, но и ждать закрытия плеера нельзя.
@@ -969,6 +973,10 @@ func (c *Comp) watchPlayer(ctx context.Context, s *playerSession, done <-chan st
 			}
 			deadline = time.Now().Add(watchStartGrace)
 			id := s.currentFile(r)
+			if s.voice != nil {
+				s.voice.check(ctx, s.hash, id, r)
+			}
+			s.fileID = id
 			sleepNoteFile(s.hash, id)
 			nowTrack(s.hash, id, r.Position, r.Duration)
 			if s.seeked == nil {
@@ -1034,7 +1042,7 @@ func watchWithoutChannel(hash string, fileID int, done <-chan struct{}) {
 // наблюдение. Возвращает признак того, что переход на сохранённую позицию был
 // передан плееру: запуск с начала — не ошибка, но пользователь должен знать,
 // сработало ли продолжение.
-func (c *Comp) startPlayer(p *Player, args []string, hash string, fileID int, pos float64) (resumeApplied bool, watching bool, err error) {
+func (c *Comp) startPlayer(p *Player, args []string, hash string, fileID int, pos float64, dub string) (resumeApplied bool, watching bool, err error) {
 	channel := channelFor(p.Key)
 	if channel.poll != nil && pos > 0 && channel.resumeArgs != nil {
 		args = append(args, channel.resumeArgs(pos)...)
@@ -1080,7 +1088,7 @@ func (c *Comp) startPlayer(p *Player, args []string, hash string, fileID int, po
 		<-done
 		cancel()
 	}()
-	c.watchPlayer(ctx, &playerSession{hash: hash, fileID: fileID, poll: channel.poll, seek: channel.seek, names: fileNames(hash), fetchNames: func() map[string]int { return fileNames(hash) }, namesAt: time.Now()}, done)
+	c.watchPlayer(ctx, &playerSession{hash: hash, fileID: fileID, poll: channel.poll, seek: channel.seek, voice: newSeriesVoice(channel.ctl, dub), names: fileNames(hash), fetchNames: func() map[string]int { return fileNames(hash) }, namesAt: time.Now()}, done)
 	return resumeApplied, true, nil
 }
 

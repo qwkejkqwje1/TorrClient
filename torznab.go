@@ -9,6 +9,7 @@ package main
 // честную ошибку и покрывается тестами на эталоне, как rutor и Кинозал.
 
 import (
+	"context"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -439,8 +440,11 @@ func torznabBuildURL(addr, key, query, cat string, page, limit int) string {
 // rutor: индексаторы любят молча не отвечать, и это должно быть видно сразу,
 // а не висеть в интерфейсе.
 func fetchTorznab(addr, key, query, cat string, page int) ([]rutorItem, error) {
+	return fetchTorznabCtx(context.Background(), addr, key, query, cat, page)
+}
+func fetchTorznabCtx(ctx context.Context, addr, key, query, cat string, page int) ([]rutorItem, error) {
 	reqURL := torznabBuildURL(addr, key, query, cat, page, torznabPageLimit)
-	req, err := http.NewRequest("GET", reqURL, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", reqURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", errTorznabNetwork, err)
 	}
@@ -460,7 +464,7 @@ func fetchTorznab(addr, key, query, cat string, page int) ([]rutorItem, error) {
 		// Онлайн-JacRed (jac-red.ru и подобные) отвечает только JSON-ручкой
 		// Jackett, а Torznab-адрес у него — 404. Тогда тот же поиск идёт туда.
 		if _, ok := jackettJSONURL(addr, key, query, cat); ok {
-			if items, jerr := fetchJackettJSON(addr, key, query, cat, page); jerr == nil {
+			if items, jerr := fetchJackettJSONCtx(ctx, addr, key, query, cat, page); jerr == nil {
 				return items, nil
 			}
 		}
@@ -506,6 +510,9 @@ func jackettJSONURL(addr, key, query, cat string) (string, bool) {
 // поэтому вторая и дальше страницы пусты — иначе «Показать ещё» повторяло бы
 // выдачу.
 func fetchJackettJSON(addr, key, query, cat string, page int) ([]rutorItem, error) {
+	return fetchJackettJSONCtx(context.Background(), addr, key, query, cat, page)
+}
+func fetchJackettJSONCtx(ctx context.Context, addr, key, query, cat string, page int) ([]rutorItem, error) {
 	u, ok := jackettJSONURL(addr, key, query, cat)
 	if !ok {
 		return nil, errors.New("адрес не похож на Jackett")
@@ -513,7 +520,7 @@ func fetchJackettJSON(addr, key, query, cat string, page int) ([]rutorItem, erro
 	if page > 0 {
 		return []rutorItem{}, nil
 	}
-	req, err := http.NewRequest("GET", u, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", errTorznabNetwork, err)
 	}
@@ -622,6 +629,9 @@ type torznabSearchResult struct {
 // сколько индексаторов настроено. Совпадения по хешу убираются — у разных
 // индексаторов один и тот же трекер отдаёт одну и ту же раздачу дважды.
 func (c *Comp) torznabSearchAll(query, cat string, page int) (torznabSearchResult, error) {
+	return c.torznabSearchAllCtx(context.Background(), query, cat, page)
+}
+func (c *Comp) torznabSearchAllCtx(ctx context.Context, query, cat string, page int) (torznabSearchResult, error) {
 	srcs := curCfg().TorznabSources
 	if len(srcs) == 0 {
 		return torznabSearchResult{}, errors.New("индексаторы не настроены: добавьте Torznab-адрес в настройках")
@@ -642,7 +652,7 @@ func (c *Comp) torznabSearchAll(query, cat string, page int) (torznabSearchResul
 		rep := torznabSourceReport{Name: s.Name, URL: s.URL}
 		addr, key := s.URL, s.APIKey
 		start := time.Now()
-		items, err := fetchTorznab(addr, key, query, cat, page)
+		items, err := fetchTorznabCtx(ctx, addr, key, query, cat, page)
 		rep.MS = time.Since(start).Milliseconds()
 		if err != nil {
 			rep.Error = err.Error()

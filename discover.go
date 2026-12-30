@@ -9,6 +9,7 @@ package main
 // подгружает следующие страницы по кнопке, а не режет список на первых 30.
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -240,12 +241,15 @@ func (c *Comp) apiDiscover(w http.ResponseWriter, r *http.Request) {
 
 // discoverFetch забирает страницу подборки, кэшируя её на discoverTTL.
 func discoverFetch(target string) ([]byte, error) {
+	return discoverFetchCtx(context.Background(), target)
+}
+func discoverFetchCtx(ctx context.Context, target string) ([]byte, error) {
 	if v, ok := discoverCache.Load(target); ok {
 		if e := v.(discoverCached); time.Since(e.at) < discoverTTL {
 			return e.body, nil
 		}
 	}
-	req, err := tmdbRequest(target)
+	req, err := tmdbRequestCtx(ctx, target)
 	if err != nil {
 		return nil, err
 	}

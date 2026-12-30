@@ -290,6 +290,13 @@ function savedPref(key, ok, def) {
 function savePref(key, v) { try { localStorage.setItem(key, String(v == null ? '' : v)); } catch {} }
 
 const WHATSNEW = [
+  ['2.6.4', [
+    '⚡ ТОП-24 открывается сразу: первая страница показывается, не дожидаясь всех источников, остальное дополняется в фоне',
+    '🎙 Озвучка сериала сохраняется для всех серий и сезонов: студия выбирается в карточке (можно указать свою), VLC и mpv переключают дорожку в каждой серии, а без нужной дорожки серия встанет на паузу с объяснением',
+  ]],
+  ['2.6.3', [
+    '🔥 ТОП-24 отбирает только раздачи за последние 24 часа — фильмы больше не повторяются изо дня в день; версии одного фильма в разных качествах сгруппированы в одну карточку',
+  ]],
   ['2.6.1', [
     '🧹 Диск C: не засоряется: временные файлы TorrServer и плееров теперь в папке кэша (подпапка tc-temp), а не в системном %TEMP%; залежавшееся дольше суток удаляется при запуске',
   ]],
@@ -849,6 +856,9 @@ function hookEvents() {
     if (!Array.isArray(d.jobs)) return;
     state.dlJobs = d.jobs;
     if ($('#dljobs')) paintDownloads();
+  });
+  eventsSrc.addEventListener('dub-warning', e => {
+    try { const d = JSON.parse(e.data); if (d.message) toast(d.message, true); } catch {}
   });
   eventsSrc.addEventListener('positions', e => {
     let d = {};
@@ -3652,18 +3662,35 @@ async function fetchTop24(force) {
   const button = $('#top24Btn');
   const el = $('#searchResults');
   if (!button) return;
+  const ss = state.searchState;
+  const run = ss.run = ++searchRun;
+  const live = () => ss.run === run && $('#searchResults') === el;
+  ss.pending = {};
   button.disabled = true; updateTopBtnLabel();
-  if (el) el.innerHTML = skeleton('Сбор ТОП-24 за последние 24 часа…');
-  let resp = null;
+  if (el && !(force && ss.results.length)) el.innerHTML = skeleton('Сбор ТОП-24 за последние 24 часа…');
+  let first = true;
   try {
-    const rr = await fetch(force ? '/api/top24?refresh=1' : '/api/top24');
-    resp = await rr.json();
-    if (!resp || !resp.ok) throw new Error((resp && resp.error) || 'пустой ответ');
+    for (let url = '/api/top24?early=1' + (force ? '&refresh=1' : ''); url;) {
+      const rr = await fetch(url);
+      const resp = await rr.json();
+      if (!live()) return;
+      if (!resp || !resp.ok) throw new Error((resp && resp.error) || 'пустой ответ');
+      paintTopSnapshot(resp, el, first);
+      first = false;
+      url = resp.pending ? '/api/top24' : '';
+    }
   } catch (e) {
-    button.disabled = false; updateTopBtnLabel();
-    if (el) el.innerHTML = html`<div class="empty">Не удалось получить ТОП-24: ${e.message}</div>`;
-    return;
+    if (!live()) return;
+    if (!first || (force && ss.results.length)) {
+      ss.status = ['Не удалось обновить ТОП-24: ' + e.message];
+      ss.topAt = 0;
+      paintResults(el);
+    } else if (el) el.innerHTML = html`<div class="empty">Не удалось получить ТОП-24: ${e.message}</div>`;
+  } finally {
+    if (button === $('#top24Btn')) { button.disabled = false; updateTopBtnLabel(); }
   }
+}
+function paintTopSnapshot(resp, el, first) {
   const items = (resp.items || []).map(r => row2res(r, 'top24')).filter(x => x !== null);
   items.sort((a, b) => (b.seed || 0) - (a.seed || 0));
   // Число 24 в названии кнопки — это часы, а не количество строк. Показывается
@@ -3675,25 +3702,26 @@ async function fetchTop24(force) {
   state.searchState.topLabel = '';
   state.searchState.isTop = true;
   state.searchState.exclude = [];
-  state.searchState.showAll = false;
+  if (first) state.searchState.showAll = false;
   state.searchState.status = resp.source ? ['Источники: ' + String(resp.source).split('+').map(s => s === 'kinozal' ? 'Кинозал' : s === 'indexers' ? 'индексаторы' : s).join(', ')] : [];
   state.searchState.tznabOff = null;
   state.searchState.title = null;
   paintSearchTitle();
-  state.searchState.topAt = Date.now();
-  state.searchState.showAnyQual = false;
+  if (resp.pending) state.searchState.status.push('Дополняем список…');
+  state.searchState.topAt = resp.pending ? 0 : Date.now();
+  if (first) state.searchState.showAnyQual = false;
   moreSources = {};
   state.top24Hash = resp.hash || '';
-  button.disabled = false; updateTopBtnLabel();
   // Откуда собран ТОП, если не с rutor: иначе пропажа rutor выглядела бы как
   // «ТОП стал другим».
   const src = String(resp.source || '');
-  if (!/rutor/.test(src) && !resp.rutor_off) {
+  if (!resp.pending && !/rutor/.test(src) && !resp.rutor_off) {
     toast('rutor не ответил — ТОП собран ' + (src.includes('kinozal') && src.includes('indexers') ? 'с Кинозала и индексаторов' : src.includes('kinozal') ? 'с Кинозала' : 'через индексаторы'));
   }
   paintResults(el);
 }
 async function fetchTopCat(sec, label) {
+  const run = state.searchState.run = ++searchRun;
   const button = $('#top24Btn');
   const el = $('#searchResults');
   if (!button) return;
@@ -3705,10 +3733,12 @@ async function fetchTopCat(sec, label) {
     resp = await rr.json();
     if (!resp || !resp.ok) throw new Error((resp && resp.error) || 'пустой ответ');
   } catch (e) {
+    if (run !== state.searchState.run) return;
     button.disabled = false; updateTopBtnLabel();
     el.innerHTML = html`<div class="empty">Не удалось получить ТОП: ${e.message}</div>`;
     return;
   }
+  if (run !== state.searchState.run) return;
   const items = (resp.items || []).map(r => row2res(r, 'topcat')).filter(x => x !== null);
   items.sort((a, b) => (b.seed || 0) - (a.seed || 0));
   // Топ раздела — та же кнопка ТОП-24, и обрезка по числу строк здесь так же
@@ -4163,6 +4193,7 @@ function paintDiscover(el) {
 // за страницей. Догрузка идёт через общую кнопку «Показать ещё».
 const POP_LABEL = 'Популярное за всё время';
 async function fetchPopular() {
+  const run = state.searchState.run = ++searchRun;
   const el = $('#searchResults');
   const btn = $('#popBtn');
   if (!el) return;
@@ -4171,6 +4202,7 @@ async function fetchPopular() {
   el.innerHTML = skeleton('Собираю популярное за всё время…');
   try {
     const resp = await apiGetJSON('/api/popular?page=0&cat=' + (cat | 0));
+    if (run !== state.searchState.run) { if (btn) btn.disabled = false; return; }
     if (!resp || !resp.ok) throw new Error((resp && resp.error) || 'пустой ответ');
     const items = mapRutorItems(resp.items);
     const ss = state.searchState;
@@ -4182,7 +4214,7 @@ async function fetchPopular() {
     state.top24Hash = '';
     moreSources = { popular: { query: '', page: 0, count: resp.has_more ? 1 : 0, cat } };
   } catch (e) {
-    el.innerHTML = html`<div class="empty">Не удалось получить популярное: ${e.message}</div>`;
+    if (run === state.searchState.run) el.innerHTML = html`<div class="empty">Не удалось получить популярное: ${e.message}</div>`;
     if (btn) btn.disabled = false;
     return;
   }
@@ -4874,7 +4906,7 @@ function updateFavMarks() {
     b.classList.toggle('on', keys.has((r.hash || '') + '|' + (r.title || r.name || '')));
   });
 }
-async function playSearchLink(r) {
+async function playSearchLink(r, voiceSeries) {
   try {
     const magnet = r.magnet || (r.hash ? magnetFromHash(r.hash, r.title || r.name) : '');
     if (!magnet && (r._p === 'kinozal' || /get\.php|details\.php/i.test(r.link || '')) && (r.get || r.link)) {
@@ -4890,24 +4922,24 @@ async function playSearchLink(r) {
       const hash = ((j.hash || '').match(/btih:([0-9a-fA-F]{40})/) || [null, j.hash || ''])[1].toLowerCase()
         || ((j.magnet || '').match(/btih:([0-9a-fA-F]{40})/i) || [null, ''])[1].toLowerCase();
       if (!hash) throw new Error('не удалось узнать хеш раздачи');
-      await playHashLoop(hash);
+      await playHashLoop(hash, voiceSeries);
       return;
     }
     const hash = (magnet.match(/btih:([0-9a-fA-F]{40})/) || [null, ''])[1].toLowerCase();
     if (!hash) return toast('Не удалось определить hash раздачи', true);
     const t = state.lib.find(x => x.hash === hash);
-    if (t) return watchNow(t);
+    if (t) return watchNow(voiceSeries ? { ...t, voiceSeries } : t);
     toast('Добавляю раздачу...');
     await torrentAction('add', { link: magnet, save_to_db: true });
-    await playHashLoop(hash);
+    await playHashLoop(hash, voiceSeries);
   } catch (e) { toast('Ошибка запуска: ' + e.message, true); }
 }
-async function playHashLoop(hash) {
+async function playHashLoop(hash, voiceSeries) {
   for (let i = 0; i < 12; i++) {
     await new Promise(res => setTimeout(res, 1000));
     try { const ms = musicHashes(); state.lib = (await listTorrents()).filter(t => !isMusicTorrent(t, ms)); } catch {}
     const t = state.lib.find(x => x.hash === hash);
-    if (t) { watchNow(t); return; }
+    if (t) { watchNow(voiceSeries ? { ...t, voiceSeries } : t); return; }
   }
   toast('Раздача добавлена — открыта без воспроизведения. Смотрите её в Библиотеке.', true);
 }
@@ -5586,7 +5618,7 @@ function playSelected(cur, f, opts = {}) {
   const vids = playableOf(cur).filter(x => isVideo(x.path));
   const next = vids.length > 1 ? nextAfter(cur, vids, f) : null;
   const panel = key === 'browser' ? null : progressPanel(cur, f, next);
-  return launchPlayer(key, makeStreamUrlFor(cur, f), title, { hash: cur.hash, index: f.id })
+  return launchPlayer(key, makeStreamUrlFor(cur, f), title, { hash: cur.hash, index: f.id, series: cur.voiceSeries || cur.title || cur.name, dub: opts.dub })
     .then(res => {
       if (!res) { if (panel) panel.stop(); return; }
       if (!panel) warnIfNoSeeds(cur);
@@ -5682,6 +5714,8 @@ function openEpisodesPicker(t, files, opts) {
     return;
   }
   const ov = document.createElement('div'); ov.className = 'overlay';
+  const voiceTitle = t.title || t.name || t.hash;
+  const voiceSeries = t.voiceSeries || subsName(voiceTitle);
   const next = nextEpisode(t, files);
   // Порядок раздачи — по сезону и серии, затем по имени: так же, как нумерует
   // файлы сервер, и так же, как это делал прежний клиент.
@@ -5714,6 +5748,7 @@ function openEpisodesPicker(t, files, opts) {
     <div class="row"><div style="flex:1"><h2 style="margin-top:0">${t.title || t.name || t.hash}</h2>
       <div class="page-sub">Серий: ${files.length} · просмотрено: ${done} · следующая — ${epLabel(next, t)}</div></div>
       <button data-next>▶ Смотреть следующую</button></div>
+    ${raw(voicePicker(dubFor(voiceSeries) || dubFor(voiceTitle)))}
     <div class="divider"></div>
     ${raw(tabHtml)}
     <div class="eps-list" style="max-height:60vh;overflow:auto">
@@ -5727,10 +5762,20 @@ function openEpisodesPicker(t, files, opts) {
   const close = () => ov.remove();
   ov.addEventListener('click', e => { if (e.target === ov) close(); });
   const cb = ov.querySelector('[data-close]'); if (cb) cb.addEventListener('click', close);
-  ov.querySelector('[data-next]').addEventListener('click', () => { close(); playSelected(t, next); });
+  bindVoicePicker(ov, voiceSeries, voiceTitle, dubFor(voiceSeries), d => {
+    if (state.view === 'movie' && mv.spec && subsKey(subsName(mv.spec.title)) === subsKey(voiceSeries)) {
+      mv.dub = d; mv.dubTouched = true; paintMovieReleases(); paintMovieHeadBits();
+    }
+  });
+  const playEpisode = f => {
+    const pick = ov.querySelector('[data-series-voice]');
+    if (pick.disabled) { toast('Подождите, сохраняется выбор озвучки'); return; }
+    close(); playSelected(t, f, { dub: pick.value });
+  };
+  ov.querySelector('[data-next]').addEventListener('click', () => playEpisode(next));
   $$('[data-ep]', ov).forEach(b => b.addEventListener('click', () => {
     const f = files.find(x => String(x.id) === b.dataset.ep); if (!f) return;
-    close(); playSelected(t, f);
+    playEpisode(f);
   }));
   // Отметка просмотра — прямое действие пользователя: позиция от плеера может
   // не дойти, если плеер о ней не сообщает.
@@ -5997,8 +6042,8 @@ async function launchPlayer(key, url, title, extra) {
     // Выбранная озвучка сериала: демон найдёт её дорожку в файле, и VLC или
     // mpv откроются сразу с ней, а не с первой дорожкой файла.
     await loadDubPrefs().catch(() => {});
-    const dub = extra.dub != null ? extra.dub : dubFor(title);
-    if (dub) q += '&dub=' + encodeURIComponent(dub);
+    const dub = extra.dub != null ? extra.dub : (dubFor(extra.series) || dubFor(title));
+    if (dub || extra.dub != null) q += '&dub=' + encodeURIComponent(dub);
   }
   const r = await fetch('/api/player/launch?' + q, { method: 'POST' });
   let j = null;
@@ -6599,11 +6644,19 @@ function paintMovieReleases() {
       <select id="mvSort" style="width:auto" title="Сортировка"><option value="best" ${mv.sort === 'best' ? 'selected' : ''}>лучшие для просмотра</option><option value="seed" ${mv.sort === 'seed' ? 'selected' : ''}>по раздающим</option><option value="quality" ${mv.sort === 'quality' ? 'selected' : ''}>по качеству</option><option value="size" ${mv.sort === 'size' ? 'selected' : ''}>по размеру</option></select></div>
     <div class="mv-chs">${raw(q('') + 'Любое качество</button>' + q('4k') + '4K</button>' + q('fhd') + '1080p и выше</button>' + q('hd') + '720p и ниже</button>')}
       <button class="mv-ch${mv.ru ? ' on' : ''}" data-mv-ru>Русская дорожка</button></div>
+    ${raw(tv ? voicePicker(mv.dub) : '')}
     ${raw(dubBar)}
     ${raw(tv && mv.season ? html`<div class="page-sub" style="margin:6px 0">Показаны раздачи сезона ${mv.season} и сборники, где он есть. <button class="link-btn" data-mv-season="0">Все сезоны</button></div>` : '')}
     ${raw(rows ? '<div class="mv-rels">' + rows + '</div>' : (pend.length ? skeleton('Ищу раздачи…', 4) : '<div class="empty">' + (all.length ? 'Под выбранные фильтры раздач нет.' : 'Живых раздач не нашлось.') + (mv.errs.length ? '</div><div class="hint" style="text-align:center">' + esc(mv.errs.join(' · ')) + '</div>' : '</div>')))}
     ${raw(rows && mv.errs.length ? html`<div class="hint">${mv.errs.join(' · ')}</div>` : '')}
     ${raw(flt.length > 60 ? html`<div class="page-sub" style="text-align:center;margin-top:8px">Показаны первые 60 из ${flt.length}. Уточните фильтры.</div>` : '')}</div>`;
+  if (tv) {
+    const key = mv.key;
+    bindVoicePicker(el, subsName(mv.spec.title), mv.spec.title, mv.dub, d => {
+      if (mv.key !== key) return;
+      mv.dub = d; mv.dubTouched = true; paintMovieReleases(); paintMovieHeadBits();
+    });
+  }
   const so = $('#mvSort'); if (so) so.addEventListener('change', () => { mv.sort = so.value; paintMovieReleases(); });
 }
 
@@ -6622,13 +6675,15 @@ function onMovieClick(e) {
   const go = t.closest('[data-go]'); if (go) { setView(go.dataset.go); return; }
   const fv = t.closest('.disc-fav');
   if (fv) { e.stopPropagation(); const it = $('#mv') && $('#mv')._fav; if (it) { toggleDiscFav(it); paintMovie(); } return; }
+  const series = isMovieSeries() ? subsName(mv.spec.title) : '';
+  const withSeries = t => series ? { ...t, voiceSeries: series } : t;
   const act = t.closest('[data-mv]');
   if (act) {
     const m = mv.spec, k = act.dataset.mv;
     if (k === 'back') { if (history.length > 1) history.back(); else setView('home'); }
     else if (k === 'watch') {
-      if (act.dataset.mode === 'lib') { const l = mvLibMatches(); if (l.length) watchNow(l.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))[0]); }
-      else { const p = mvBestPick(); if (p) playSearchLink(p.r); }
+      if (act.dataset.mode === 'lib') { const l = mvLibMatches(); if (l.length) watchNow(withSeries(l.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))[0])); }
+      else { const p = mvBestPick(); if (p) playSearchLink(p.r, series); }
     }
     else if (k === 'follow') subsAdd(subsName(m.title), m.query || '', isMovieSeries() ? mv.dub : '');
     else if (k === 'fav') { const it = $('#mv')._fav; toggleDiscFav(it); paintMovie(); }
@@ -6644,21 +6699,20 @@ function onMovieClick(e) {
   if (dc) {
     const d = dc.dataset.mvDub || '';
     if (d === mv.dub) return;
-    mv.dub = d; mv.dubTouched = true;
-    paintMovieReleases(); paintMovieHeadBits();
-    const name = subsName(mv.spec.title);
-    setDubFor(name, d).then(sub => toast(d
-      ? 'Озвучка «' + d + '» запомнена для «' + name + '»: ' + (sub ? 'подписка ждёт серии в ней, ' : '') + 'плеер включит её дорожку'
-      : 'Озвучка для «' + name + '» — любая'));
+    const select = $('#mvRel [data-series-voice]');
+    if (!select || select.disabled) return;
+    if (![...select.options].some(o => o.value === d)) select.add(new Option(d, d));
+    select.value = d;
+    select.dispatchEvent(new Event('change'));
     return;
   }
   const rf = t.closest('[data-mv-relfav]'); if (rf) { const r = mv.rows[+rf.dataset.mvRelfav]; if (r) toggleRelFav(r); return; }
-  const rel = t.closest('[data-mv-rel]'); if (rel) { const r = mv.rows[+rel.dataset.mvRel]; if (r) playSearchLink(r); return; }
-  const lb = t.closest('[data-mv-lib]'); if (lb) { const x = (state.lib || []).find(y => y.hash === lb.dataset.mvLib); if (x) watchNow(x); return; }
+  const rel = t.closest('[data-mv-rel]'); if (rel) { const r = mv.rows[+rel.dataset.mvRel]; if (r) playSearchLink(r, series); return; }
+  const lb = t.closest('[data-mv-lib]'); if (lb) { const x = (state.lib || []).find(y => y.hash === lb.dataset.mvLib); if (x) watchNow(withSeries(x)); return; }
   const ep = t.closest('[data-mv-ep]');
   if (ep) {
     const it = mvEpisodeIndex().get(ep.dataset.mvEp);
-    if (it) { playSelected(it.t, it.f); return; }
+    if (it) { playSelected(withSeries(it.t), it.f); return; }
     const sn = Number(ep.dataset.mvEp.split('x')[0]);
     mv.season = sn; paintMovieReleases(); paintMovieHeadBits();
     toast('Этой серии нет в библиотеке — выберите раздачу сезона ' + sn + ' ниже');
@@ -6714,6 +6768,7 @@ function releaseHasDub(title, dub) {
 async function setDubFor(series, dub) {
   const name = String(series || '').trim();
   if (!name) return;
+  if (dubState.busy) await dubState.busy;
   try {
     const j = await api('/api/dubs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ series: name, dub: dub || '' }) });
     dubState.prefs = dubState.prefs || {};
@@ -6727,6 +6782,44 @@ async function setDubFor(series, dub) {
   }
   return sub || null;
 }
+// Выбор доступен даже у раздач без пометки студии в названии.
+function voicePicker(value) {
+  return html`<label class="row" style="flex-wrap:wrap;gap:8px;margin:8px 0">
+    <span>Озвучка для всех сезонов</span>
+    <select data-series-voice style="width:auto;max-width:100%">${raw(subsDubOptions(value))}<option value="__custom">Указать другую…</option></select>
+    <span class="page-sub">VLC и mpv проверяют дорожку в каждой серии</span></label>`;
+}
+function bindVoicePicker(root, series, title, initial, saved) {
+  const select = root.querySelector('[data-series-voice]');
+  if (!select) return;
+  let value = initial || '';
+  function fill() {
+    select.innerHTML = subsDubOptions(value) + '<option value="__custom">Указать другую…</option>';
+    select.value = value;
+  }
+  select.disabled = true;
+  loadDubPrefs().then(() => {
+    value = dubFor(series) || dubFor(title) || value;
+    fill(); select.disabled = false;
+  });
+  select.addEventListener('change', async () => {
+    let next = select.value;
+    if (next === '__custom') {
+      next = (prompt('Название студии, как в подписи дорожки') || '').trim();
+      if (!next || next.length > 60) { if (next) toast('Название должно быть не длиннее 60 символов', true); fill(); return; }
+    }
+    if (next === value) { fill(); return; }
+    select.disabled = true;
+    const result = await setDubFor(series, next);
+    if (result !== undefined) {
+      value = dubFor(series);
+      saved(value);
+      toast('«' + series + '» · все сезоны: ' + (value || 'любая озвучка'));
+    }
+    fill(); select.disabled = false;
+  });
+}
+
 /* dubCounts — озвучки в списке раздач с числом раздач, частые первыми. */
 function dubCounts(rows) {
   const m = new Map();

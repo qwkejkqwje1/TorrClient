@@ -40,6 +40,7 @@ type playerCtl struct {
 	pause func(ctx context.Context, on bool) error
 	seek  func(ctx context.Context, pos float64) error
 	rate  func(ctx context.Context, v float64) error
+	audio func(context.Context, playerReading, int, int, string) error
 	osd   func(ctx context.Context, text string, ms int) error
 }
 
@@ -163,6 +164,7 @@ func mpvCtl(endpoint string) *playerCtl {
 		rate: func(ctx context.Context, v float64) error {
 			return mpvOK(mpvCall(ctx, endpoint, []any{"set_property", "speed", v}))
 		},
+		audio: mpvVoice(endpoint),
 		osd: func(ctx context.Context, text string, ms int) error {
 			return mpvOK(mpvCall(ctx, endpoint, []any{"show-text", text, ms}))
 		},
@@ -218,6 +220,7 @@ func vlcCtl(p httpPoller) *playerCtl {
 		return io.ReadAll(io.LimitReader(resp.Body, maxPlayerBody))
 	}
 	return &playerCtl{
+		audio: vlcVoice(do),
 		state: func(ctx context.Context) (ctlState, error) {
 			b, err := do(ctx, "")
 			if err != nil {

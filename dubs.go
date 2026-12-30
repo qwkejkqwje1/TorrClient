@@ -273,10 +273,19 @@ func audioTrackFor(streams []ffpStream, dub string) (track int, label string, ok
 	}
 	n := 0
 	for _, s := range streams {
-		if s.CodecType != "audio" {
+		if !strings.EqualFold(s.CodecType, "audio") {
 			continue
 		}
-		name := strings.TrimSpace(s.Tags["title"] + " " + s.Tags["handler_name"])
+		var title, handler string
+		for k, v := range s.Tags {
+			switch strings.ToLower(k) {
+			case "title":
+				title = v
+			case "handler_name":
+				handler = v
+			}
+		}
+		name := strings.TrimSpace(title + " " + handler)
 		if name != "" && releaseHasDub(name, want) {
 			return n, name, true
 		}

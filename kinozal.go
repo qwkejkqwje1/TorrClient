@@ -3,6 +3,7 @@ package main
 // Источник Кинозал: поиск по зеркалам и разбор выдачи.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"html"
@@ -291,11 +292,17 @@ func (c *Comp) fetchKinozalFrom(q string, page int, bases []string) ([]rutorItem
 // fetchKinozalPath — тот же перебор зеркал для любого адреса выдачи: поиска по
 // запросу или обзора раздела (ТОП суток, «Популярное»).
 func (c *Comp) fetchKinozalPath(suffix string, bases []string) ([]rutorItem, error) {
+	return c.fetchKinozalPathCtx(context.Background(), suffix, bases)
+}
+func (c *Comp) fetchKinozalPathCtx(ctx context.Context, suffix string, bases []string) ([]rutorItem, error) {
 	var lastErr error
 	tried := 0
 	for _, base := range bases {
 		tried++
-		doc, err := c.fetchHTML(base + suffix)
+		doc, err := c.fetchHTMLCtx(ctx, base+suffix)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err != nil {
 			lastErr = fmt.Errorf("%s: %v", base, err)
 			continue
@@ -343,6 +350,9 @@ const kinozalAdultCat = 16
 // так же, как поиск: ТОП и «Популярное» открывают часто, а выдача меняется
 // медленно.
 func (c *Comp) fetchKinozalBrowse(cat, when, page int) ([]rutorItem, error) {
+	return c.fetchKinozalBrowseCtx(context.Background(), cat, when, page)
+}
+func (c *Comp) fetchKinozalBrowseCtx(ctx context.Context, cat, when, page int) ([]rutorItem, error) {
 	key := fmt.Sprintf("browse\x00%d\x00%d\x00%d", cat, when, page)
 	// У ТОП-24 собственный кэш. Повторный клик не должен брать ещё
 	// четыре минуты старую страницу «сегодня» или «вчера» из кэша поиска.
@@ -357,7 +367,7 @@ func (c *Comp) fetchKinozalBrowse(cat, when, page int) ([]rutorItem, error) {
 	if cur := curCfg(); cur != nil {
 		officialOnly = cur.KinozalOfficialOnly
 	}
-	items, err := c.fetchKinozalPath(fmt.Sprintf(kinozalBrowseFmt, cat, when, page), kinozalOrder(kinozalExtraHosts(), last, officialOnly))
+	items, err := c.fetchKinozalPathCtx(ctx, fmt.Sprintf(kinozalBrowseFmt, cat, when, page), kinozalOrder(kinozalExtraHosts(), last, officialOnly))
 	if err != nil {
 		return nil, err
 	}

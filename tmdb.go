@@ -3,6 +3,7 @@ package main
 // Метаданные: постеры, оценки и списки серий (TMDB, Cinemeta).
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -147,6 +148,9 @@ func tmdbDropMisses() {
 // уходит в адрес, токен — в заголовок. Снимок берётся свежий: ключи меняются
 // из настроек без перезапуска демона.
 func tmdbRequest(u string) (*http.Request, error) {
+	return tmdbRequestCtx(context.Background(), u)
+}
+func tmdbRequestCtx(ctx context.Context, u string) (*http.Request, error) {
 	cfg := curCfg()
 	if cfg != nil && strings.TrimSpace(cfg.TMDBApiKey) != "" {
 		sep := "?"
@@ -155,7 +159,7 @@ func tmdbRequest(u string) (*http.Request, error) {
 		}
 		u += sep + "api_key=" + url.QueryEscape(strings.TrimSpace(cfg.TMDBApiKey))
 	}
-	req, err := http.NewRequest(http.MethodGet, u, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
 	}

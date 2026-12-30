@@ -47,6 +47,7 @@ function releaseHasDub(title, dub) {
 async function setDubFor(series, dub) {
   const name = String(series || '').trim();
   if (!name) return;
+  if (dubState.busy) await dubState.busy;
   try {
     const j = await api('/api/dubs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ series: name, dub: dub || '' }) });
     dubState.prefs = dubState.prefs || {};
@@ -60,6 +61,44 @@ async function setDubFor(series, dub) {
   }
   return sub || null;
 }
+// Выбор доступен даже у раздач без пометки студии в названии.
+function voicePicker(value) {
+  return html`<label class="row" style="flex-wrap:wrap;gap:8px;margin:8px 0">
+    <span>Озвучка для всех сезонов</span>
+    <select data-series-voice style="width:auto;max-width:100%">${raw(subsDubOptions(value))}<option value="__custom">Указать другую…</option></select>
+    <span class="page-sub">VLC и mpv проверяют дорожку в каждой серии</span></label>`;
+}
+function bindVoicePicker(root, series, title, initial, saved) {
+  const select = root.querySelector('[data-series-voice]');
+  if (!select) return;
+  let value = initial || '';
+  function fill() {
+    select.innerHTML = subsDubOptions(value) + '<option value="__custom">Указать другую…</option>';
+    select.value = value;
+  }
+  select.disabled = true;
+  loadDubPrefs().then(() => {
+    value = dubFor(series) || dubFor(title) || value;
+    fill(); select.disabled = false;
+  });
+  select.addEventListener('change', async () => {
+    let next = select.value;
+    if (next === '__custom') {
+      next = (prompt('Название студии, как в подписи дорожки') || '').trim();
+      if (!next || next.length > 60) { if (next) toast('Название должно быть не длиннее 60 символов', true); fill(); return; }
+    }
+    if (next === value) { fill(); return; }
+    select.disabled = true;
+    const result = await setDubFor(series, next);
+    if (result !== undefined) {
+      value = dubFor(series);
+      saved(value);
+      toast('«' + series + '» · все сезоны: ' + (value || 'любая озвучка'));
+    }
+    fill(); select.disabled = false;
+  });
+}
+
 /* dubCounts — озвучки в списке раздач с числом раздач, частые первыми. */
 function dubCounts(rows) {
   const m = new Map();

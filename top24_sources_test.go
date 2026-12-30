@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -267,5 +268,45 @@ func TestRutorRemembersWorkingMirror(t *testing.T) {
 	}
 	if got := getRutorGood(); got != "" {
 		t.Fatalf("отказавшее зеркало должно забываться, осталось %q", got)
+	}
+}
+
+// Резерв по трендам: лента индексатора пуста (индексатор не отдаёт последние
+// без запроса), rutor выключен, Кинозал недоступен (mock из TestMain) — ТОП
+// собирается поиском по названиям трендов TMDB, свежая раздача проходит,
+// старая по тому же названию отсеивается окном 24 часа.
+func TestTop24TrendFallbackWhenNothingElse(t *testing.T) {
+	var titleSearches atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/rss+xml")
+		if r.URL.Query().Get("q") == "" { // лента последних — пустая
+			_, _ = fmt.Fprint(w, `<?xml version="1.0"?><rss><channel></channel></rss>`)
+			return
+		}
+		titleSearches.Add(1)
+		fresh := time.Now().Add(-time.Hour).UTC().Format(time.RFC1123Z)
+		old := time.Now().Add(-3 * 24 * time.Hour).UTC().Format(time.RFC1123Z)
+		_, _ = fmt.Fprintf(w, `<?xml version="1.0"?><rss xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel>`+
+			`<item><title>Трендовый фильм (2026) WEB-DL</title><link>magnet:?xt=urn:btih:%[1]s</link><pubDate>%[2]s</pubDate>`+
+			`<torznab:attr name="seeders" value="30"/><torznab:attr name="infohash" value="%[1]s"/></item>`+
+			`<item><title>Трендовый фильм (2026) CAM</title><link>magnet:?xt=urn:btih:%[3]s</link><pubDate>%[4]s</pubDate>`+
+			`<torznab:attr name="seeders" value="900"/><torznab:attr name="infohash" value="%[3]s"/></item>`+
+			`</channel></rss>`, strings.Repeat("a", 40), fresh, strings.Repeat("b", 40), old)
+	}))
+	t.Cleanup(srv.Close)
+	savedTitles := trendTitles
+	t.Cleanup(func() { trendTitles = savedTitles })
+	trendTitles = func(ctx context.Context) ([]string, error) { return []string{"Трендовый фильм"}, nil }
+	setCfg(&Config{RutorOff: true, TMDBApiKey: "K", TorznabSources: []TorznabSource{{Name: "Запросный", URL: srv.URL, APIKey: "K"}}})
+	t.Cleanup(func() { setCfg(defaultConfig()) })
+	items, source, err := (&Comp{}).fetchTop24All()
+	if err != nil {
+		t.Fatalf("резерв по трендам не собрал ТОП: %v", err)
+	}
+	if source != "indexers" || len(items) != 1 || !strings.Contains(items[0].Title, "WEB-DL") {
+		t.Fatalf("источник %q, раздачи %+v", source, items)
+	}
+	if titleSearches.Load() == 0 {
+		t.Fatal("поиск по названию не запускался")
 	}
 }

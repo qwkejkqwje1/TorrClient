@@ -482,7 +482,7 @@ function playSelected(cur, f, opts = {}) {
   const vids = playableOf(cur).filter(x => isVideo(x.path));
   const next = vids.length > 1 ? nextAfter(cur, vids, f) : null;
   const panel = key === 'browser' ? null : progressPanel(cur, f, next);
-  return launchPlayer(key, makeStreamUrlFor(cur, f), title, { hash: cur.hash, index: f.id })
+  return launchPlayer(key, makeStreamUrlFor(cur, f), title, { hash: cur.hash, index: f.id, series: cur.voiceSeries || cur.title || cur.name, dub: opts.dub })
     .then(res => {
       if (!res) { if (panel) panel.stop(); return; }
       if (!panel) warnIfNoSeeds(cur);
@@ -578,6 +578,8 @@ function openEpisodesPicker(t, files, opts) {
     return;
   }
   const ov = document.createElement('div'); ov.className = 'overlay';
+  const voiceTitle = t.title || t.name || t.hash;
+  const voiceSeries = t.voiceSeries || subsName(voiceTitle);
   const next = nextEpisode(t, files);
   // Порядок раздачи — по сезону и серии, затем по имени: так же, как нумерует
   // файлы сервер, и так же, как это делал прежний клиент.
@@ -610,6 +612,7 @@ function openEpisodesPicker(t, files, opts) {
     <div class="row"><div style="flex:1"><h2 style="margin-top:0">${t.title || t.name || t.hash}</h2>
       <div class="page-sub">Серий: ${files.length} · просмотрено: ${done} · следующая — ${epLabel(next, t)}</div></div>
       <button data-next>▶ Смотреть следующую</button></div>
+    ${raw(voicePicker(dubFor(voiceSeries) || dubFor(voiceTitle)))}
     <div class="divider"></div>
     ${raw(tabHtml)}
     <div class="eps-list" style="max-height:60vh;overflow:auto">
@@ -623,10 +626,20 @@ function openEpisodesPicker(t, files, opts) {
   const close = () => ov.remove();
   ov.addEventListener('click', e => { if (e.target === ov) close(); });
   const cb = ov.querySelector('[data-close]'); if (cb) cb.addEventListener('click', close);
-  ov.querySelector('[data-next]').addEventListener('click', () => { close(); playSelected(t, next); });
+  bindVoicePicker(ov, voiceSeries, voiceTitle, dubFor(voiceSeries), d => {
+    if (state.view === 'movie' && mv.spec && subsKey(subsName(mv.spec.title)) === subsKey(voiceSeries)) {
+      mv.dub = d; mv.dubTouched = true; paintMovieReleases(); paintMovieHeadBits();
+    }
+  });
+  const playEpisode = f => {
+    const pick = ov.querySelector('[data-series-voice]');
+    if (pick.disabled) { toast('Подождите, сохраняется выбор озвучки'); return; }
+    close(); playSelected(t, f, { dub: pick.value });
+  };
+  ov.querySelector('[data-next]').addEventListener('click', () => playEpisode(next));
   $$('[data-ep]', ov).forEach(b => b.addEventListener('click', () => {
     const f = files.find(x => String(x.id) === b.dataset.ep); if (!f) return;
-    close(); playSelected(t, f);
+    playEpisode(f);
   }));
   // Отметка просмотра — прямое действие пользователя: позиция от плеера может
   // не дойти, если плеер о ней не сообщает.
@@ -893,8 +906,8 @@ async function launchPlayer(key, url, title, extra) {
     // Выбранная озвучка сериала: демон найдёт её дорожку в файле, и VLC или
     // mpv откроются сразу с ней, а не с первой дорожкой файла.
     await loadDubPrefs().catch(() => {});
-    const dub = extra.dub != null ? extra.dub : dubFor(title);
-    if (dub) q += '&dub=' + encodeURIComponent(dub);
+    const dub = extra.dub != null ? extra.dub : (dubFor(extra.series) || dubFor(title));
+    if (dub || extra.dub != null) q += '&dub=' + encodeURIComponent(dub);
   }
   const r = await fetch('/api/player/launch?' + q, { method: 'POST' });
   let j = null;

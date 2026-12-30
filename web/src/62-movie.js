@@ -408,11 +408,19 @@ function paintMovieReleases() {
       <select id="mvSort" style="width:auto" title="Сортировка"><option value="best" ${mv.sort === 'best' ? 'selected' : ''}>лучшие для просмотра</option><option value="seed" ${mv.sort === 'seed' ? 'selected' : ''}>по раздающим</option><option value="quality" ${mv.sort === 'quality' ? 'selected' : ''}>по качеству</option><option value="size" ${mv.sort === 'size' ? 'selected' : ''}>по размеру</option></select></div>
     <div class="mv-chs">${raw(q('') + 'Любое качество</button>' + q('4k') + '4K</button>' + q('fhd') + '1080p и выше</button>' + q('hd') + '720p и ниже</button>')}
       <button class="mv-ch${mv.ru ? ' on' : ''}" data-mv-ru>Русская дорожка</button></div>
+    ${raw(tv ? voicePicker(mv.dub) : '')}
     ${raw(dubBar)}
     ${raw(tv && mv.season ? html`<div class="page-sub" style="margin:6px 0">Показаны раздачи сезона ${mv.season} и сборники, где он есть. <button class="link-btn" data-mv-season="0">Все сезоны</button></div>` : '')}
     ${raw(rows ? '<div class="mv-rels">' + rows + '</div>' : (pend.length ? skeleton('Ищу раздачи…', 4) : '<div class="empty">' + (all.length ? 'Под выбранные фильтры раздач нет.' : 'Живых раздач не нашлось.') + (mv.errs.length ? '</div><div class="hint" style="text-align:center">' + esc(mv.errs.join(' · ')) + '</div>' : '</div>')))}
     ${raw(rows && mv.errs.length ? html`<div class="hint">${mv.errs.join(' · ')}</div>` : '')}
     ${raw(flt.length > 60 ? html`<div class="page-sub" style="text-align:center;margin-top:8px">Показаны первые 60 из ${flt.length}. Уточните фильтры.</div>` : '')}</div>`;
+  if (tv) {
+    const key = mv.key;
+    bindVoicePicker(el, subsName(mv.spec.title), mv.spec.title, mv.dub, d => {
+      if (mv.key !== key) return;
+      mv.dub = d; mv.dubTouched = true; paintMovieReleases(); paintMovieHeadBits();
+    });
+  }
   const so = $('#mvSort'); if (so) so.addEventListener('change', () => { mv.sort = so.value; paintMovieReleases(); });
 }
 
@@ -431,13 +439,15 @@ function onMovieClick(e) {
   const go = t.closest('[data-go]'); if (go) { setView(go.dataset.go); return; }
   const fv = t.closest('.disc-fav');
   if (fv) { e.stopPropagation(); const it = $('#mv') && $('#mv')._fav; if (it) { toggleDiscFav(it); paintMovie(); } return; }
+  const series = isMovieSeries() ? subsName(mv.spec.title) : '';
+  const withSeries = t => series ? { ...t, voiceSeries: series } : t;
   const act = t.closest('[data-mv]');
   if (act) {
     const m = mv.spec, k = act.dataset.mv;
     if (k === 'back') { if (history.length > 1) history.back(); else setView('home'); }
     else if (k === 'watch') {
-      if (act.dataset.mode === 'lib') { const l = mvLibMatches(); if (l.length) watchNow(l.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))[0]); }
-      else { const p = mvBestPick(); if (p) playSearchLink(p.r); }
+      if (act.dataset.mode === 'lib') { const l = mvLibMatches(); if (l.length) watchNow(withSeries(l.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))[0])); }
+      else { const p = mvBestPick(); if (p) playSearchLink(p.r, series); }
     }
     else if (k === 'follow') subsAdd(subsName(m.title), m.query || '', isMovieSeries() ? mv.dub : '');
     else if (k === 'fav') { const it = $('#mv')._fav; toggleDiscFav(it); paintMovie(); }
@@ -453,21 +463,20 @@ function onMovieClick(e) {
   if (dc) {
     const d = dc.dataset.mvDub || '';
     if (d === mv.dub) return;
-    mv.dub = d; mv.dubTouched = true;
-    paintMovieReleases(); paintMovieHeadBits();
-    const name = subsName(mv.spec.title);
-    setDubFor(name, d).then(sub => toast(d
-      ? 'Озвучка «' + d + '» запомнена для «' + name + '»: ' + (sub ? 'подписка ждёт серии в ней, ' : '') + 'плеер включит её дорожку'
-      : 'Озвучка для «' + name + '» — любая'));
+    const select = $('#mvRel [data-series-voice]');
+    if (!select || select.disabled) return;
+    if (![...select.options].some(o => o.value === d)) select.add(new Option(d, d));
+    select.value = d;
+    select.dispatchEvent(new Event('change'));
     return;
   }
   const rf = t.closest('[data-mv-relfav]'); if (rf) { const r = mv.rows[+rf.dataset.mvRelfav]; if (r) toggleRelFav(r); return; }
-  const rel = t.closest('[data-mv-rel]'); if (rel) { const r = mv.rows[+rel.dataset.mvRel]; if (r) playSearchLink(r); return; }
-  const lb = t.closest('[data-mv-lib]'); if (lb) { const x = (state.lib || []).find(y => y.hash === lb.dataset.mvLib); if (x) watchNow(x); return; }
+  const rel = t.closest('[data-mv-rel]'); if (rel) { const r = mv.rows[+rel.dataset.mvRel]; if (r) playSearchLink(r, series); return; }
+  const lb = t.closest('[data-mv-lib]'); if (lb) { const x = (state.lib || []).find(y => y.hash === lb.dataset.mvLib); if (x) watchNow(withSeries(x)); return; }
   const ep = t.closest('[data-mv-ep]');
   if (ep) {
     const it = mvEpisodeIndex().get(ep.dataset.mvEp);
-    if (it) { playSelected(it.t, it.f); return; }
+    if (it) { playSelected(withSeries(it.t), it.f); return; }
     const sn = Number(ep.dataset.mvEp.split('x')[0]);
     mv.season = sn; paintMovieReleases(); paintMovieHeadBits();
     toast('Этой серии нет в библиотеке — выберите раздачу сезона ' + sn + ' ниже');

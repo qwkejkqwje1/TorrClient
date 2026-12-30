@@ -134,6 +134,9 @@ function hookEvents() {
     state.dlJobs = d.jobs;
     if ($('#dljobs')) paintDownloads();
   });
+  eventsSrc.addEventListener('dub-warning', e => {
+    try { const d = JSON.parse(e.data); if (d.message) toast(d.message, true); } catch {}
+  });
   eventsSrc.addEventListener('positions', e => {
     let d = {};
     try { d = JSON.parse(e.data); } catch (err) { return; }

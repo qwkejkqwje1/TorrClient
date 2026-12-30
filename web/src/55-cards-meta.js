@@ -518,7 +518,7 @@ function updateFavMarks() {
     b.classList.toggle('on', keys.has((r.hash || '') + '|' + (r.title || r.name || '')));
   });
 }
-async function playSearchLink(r) {
+async function playSearchLink(r, voiceSeries) {
   try {
     const magnet = r.magnet || (r.hash ? magnetFromHash(r.hash, r.title || r.name) : '');
     if (!magnet && (r._p === 'kinozal' || /get\.php|details\.php/i.test(r.link || '')) && (r.get || r.link)) {
@@ -534,24 +534,24 @@ async function playSearchLink(r) {
       const hash = ((j.hash || '').match(/btih:([0-9a-fA-F]{40})/) || [null, j.hash || ''])[1].toLowerCase()
         || ((j.magnet || '').match(/btih:([0-9a-fA-F]{40})/i) || [null, ''])[1].toLowerCase();
       if (!hash) throw new Error('не удалось узнать хеш раздачи');
-      await playHashLoop(hash);
+      await playHashLoop(hash, voiceSeries);
       return;
     }
     const hash = (magnet.match(/btih:([0-9a-fA-F]{40})/) || [null, ''])[1].toLowerCase();
     if (!hash) return toast('Не удалось определить hash раздачи', true);
     const t = state.lib.find(x => x.hash === hash);
-    if (t) return watchNow(t);
+    if (t) return watchNow(voiceSeries ? { ...t, voiceSeries } : t);
     toast('Добавляю раздачу...');
     await torrentAction('add', { link: magnet, save_to_db: true });
-    await playHashLoop(hash);
+    await playHashLoop(hash, voiceSeries);
   } catch (e) { toast('Ошибка запуска: ' + e.message, true); }
 }
-async function playHashLoop(hash) {
+async function playHashLoop(hash, voiceSeries) {
   for (let i = 0; i < 12; i++) {
     await new Promise(res => setTimeout(res, 1000));
     try { const ms = musicHashes(); state.lib = (await listTorrents()).filter(t => !isMusicTorrent(t, ms)); } catch {}
     const t = state.lib.find(x => x.hash === hash);
-    if (t) { watchNow(t); return; }
+    if (t) { watchNow(voiceSeries ? { ...t, voiceSeries } : t); return; }
   }
   toast('Раздача добавлена — открыта без воспроизведения. Смотрите её в Библиотеке.', true);
 }

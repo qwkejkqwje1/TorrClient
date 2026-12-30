@@ -314,18 +314,35 @@ async function fetchTop24(force) {
   const button = $('#top24Btn');
   const el = $('#searchResults');
   if (!button) return;
+  const ss = state.searchState;
+  const run = ss.run = ++searchRun;
+  const live = () => ss.run === run && $('#searchResults') === el;
+  ss.pending = {};
   button.disabled = true; updateTopBtnLabel();
-  if (el) el.innerHTML = skeleton('Сбор ТОП-24 за последние 24 часа…');
-  let resp = null;
+  if (el && !(force && ss.results.length)) el.innerHTML = skeleton('Сбор ТОП-24 за последние 24 часа…');
+  let first = true;
   try {
-    const rr = await fetch(force ? '/api/top24?refresh=1' : '/api/top24');
-    resp = await rr.json();
-    if (!resp || !resp.ok) throw new Error((resp && resp.error) || 'пустой ответ');
+    for (let url = '/api/top24?early=1' + (force ? '&refresh=1' : ''); url;) {
+      const rr = await fetch(url);
+      const resp = await rr.json();
+      if (!live()) return;
+      if (!resp || !resp.ok) throw new Error((resp && resp.error) || 'пустой ответ');
+      paintTopSnapshot(resp, el, first);
+      first = false;
+      url = resp.pending ? '/api/top24' : '';
+    }
   } catch (e) {
-    button.disabled = false; updateTopBtnLabel();
-    if (el) el.innerHTML = html`<div class="empty">Не удалось получить ТОП-24: ${e.message}</div>`;
-    return;
+    if (!live()) return;
+    if (!first || (force && ss.results.length)) {
+      ss.status = ['Не удалось обновить ТОП-24: ' + e.message];
+      ss.topAt = 0;
+      paintResults(el);
+    } else if (el) el.innerHTML = html`<div class="empty">Не удалось получить ТОП-24: ${e.message}</div>`;
+  } finally {
+    if (button === $('#top24Btn')) { button.disabled = false; updateTopBtnLabel(); }
   }
+}
+function paintTopSnapshot(resp, el, first) {
   const items = (resp.items || []).map(r => row2res(r, 'top24')).filter(x => x !== null);
   items.sort((a, b) => (b.seed || 0) - (a.seed || 0));
   // Число 24 в названии кнопки — это часы, а не количество строк. Показывается
@@ -337,25 +354,26 @@ async function fetchTop24(force) {
   state.searchState.topLabel = '';
   state.searchState.isTop = true;
   state.searchState.exclude = [];
-  state.searchState.showAll = false;
+  if (first) state.searchState.showAll = false;
   state.searchState.status = resp.source ? ['Источники: ' + String(resp.source).split('+').map(s => s === 'kinozal' ? 'Кинозал' : s === 'indexers' ? 'индексаторы' : s).join(', ')] : [];
   state.searchState.tznabOff = null;
   state.searchState.title = null;
   paintSearchTitle();
-  state.searchState.topAt = Date.now();
-  state.searchState.showAnyQual = false;
+  if (resp.pending) state.searchState.status.push('Дополняем список…');
+  state.searchState.topAt = resp.pending ? 0 : Date.now();
+  if (first) state.searchState.showAnyQual = false;
   moreSources = {};
   state.top24Hash = resp.hash || '';
-  button.disabled = false; updateTopBtnLabel();
   // Откуда собран ТОП, если не с rutor: иначе пропажа rutor выглядела бы как
   // «ТОП стал другим».
   const src = String(resp.source || '');
-  if (!/rutor/.test(src) && !resp.rutor_off) {
+  if (!resp.pending && !/rutor/.test(src) && !resp.rutor_off) {
     toast('rutor не ответил — ТОП собран ' + (src.includes('kinozal') && src.includes('indexers') ? 'с Кинозала и индексаторов' : src.includes('kinozal') ? 'с Кинозала' : 'через индексаторы'));
   }
   paintResults(el);
 }
 async function fetchTopCat(sec, label) {
+  const run = state.searchState.run = ++searchRun;
   const button = $('#top24Btn');
   const el = $('#searchResults');
   if (!button) return;
@@ -367,10 +385,12 @@ async function fetchTopCat(sec, label) {
     resp = await rr.json();
     if (!resp || !resp.ok) throw new Error((resp && resp.error) || 'пустой ответ');
   } catch (e) {
+    if (run !== state.searchState.run) return;
     button.disabled = false; updateTopBtnLabel();
     el.innerHTML = html`<div class="empty">Не удалось получить ТОП: ${e.message}</div>`;
     return;
   }
+  if (run !== state.searchState.run) return;
   const items = (resp.items || []).map(r => row2res(r, 'topcat')).filter(x => x !== null);
   items.sort((a, b) => (b.seed || 0) - (a.seed || 0));
   // Топ раздела — та же кнопка ТОП-24, и обрезка по числу строк здесь так же
@@ -825,6 +845,7 @@ function paintDiscover(el) {
 // за страницей. Догрузка идёт через общую кнопку «Показать ещё».
 const POP_LABEL = 'Популярное за всё время';
 async function fetchPopular() {
+  const run = state.searchState.run = ++searchRun;
   const el = $('#searchResults');
   const btn = $('#popBtn');
   if (!el) return;
@@ -833,6 +854,7 @@ async function fetchPopular() {
   el.innerHTML = skeleton('Собираю популярное за всё время…');
   try {
     const resp = await apiGetJSON('/api/popular?page=0&cat=' + (cat | 0));
+    if (run !== state.searchState.run) { if (btn) btn.disabled = false; return; }
     if (!resp || !resp.ok) throw new Error((resp && resp.error) || 'пустой ответ');
     const items = mapRutorItems(resp.items);
     const ss = state.searchState;
@@ -844,7 +866,7 @@ async function fetchPopular() {
     state.top24Hash = '';
     moreSources = { popular: { query: '', page: 0, count: resp.has_more ? 1 : 0, cat } };
   } catch (e) {
-    el.innerHTML = html`<div class="empty">Не удалось получить популярное: ${e.message}</div>`;
+    if (run === state.searchState.run) el.innerHTML = html`<div class="empty">Не удалось получить популярное: ${e.message}</div>`;
     if (btn) btn.disabled = false;
     return;
   }

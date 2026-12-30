@@ -1,17 +1,7 @@
 package main
 
-// ТОП за сутки без потолка в тридцать строк.
-//
-// Блок «Топ торренты за последние 24 часа» на rutor — ровно тридцать раздач, и
-// после фильтра качества от них оставалось два десятка. Поэтому к блоку
-// добавляются все раздачи видеоразделов, вышедшие за сутки (первая страница
-// каждого раздела по дате), — и всё вместе сортируется по сидам.
-//
-// Если rutor не отвечает вовсе, ТОП не ломается: свежие раздачи видеоразделов
-// Кинозала за сегодня и вчера (по сидам) приходят и без него, а названия,
-// которые сейчас смотрят (тренды TMDB за день), ищутся через подключённые
-// индексаторы (JacRed, Jackett), и от каждого берётся лучшая раздача.
-
+// ТОП за последние сутки, без ограничения на число строк. Первая непустая
+// страница доступна сразу. Остальные разделы дополняют тот же сбор в фоне.
 import (
 	"context"
 	"errors"
@@ -21,24 +11,21 @@ import (
 	"time"
 )
 
-// top24Cats — видеоразделы rutor: фильмы, сериалы, мультфильмы, аниме,
-// научно-популярное и телевизор.
 var top24Cats = []int{1, 5, 4, 16, 7, 10, 12, 6}
-
+var top24KinozalCats = []int{1002, 1001, 1003}
+var torznabCatsTop = []string{"2000", "5000"}
 var rutorMonths = map[string]time.Month{
 	"янв": 1, "фев": 2, "мар": 3, "апр": 4, "май": 5, "мая": 5, "июн": 6,
 	"июл": 7, "авг": 8, "сен": 9, "окт": 10, "ноя": 11, "дек": 12,
 }
 
-// Для трекеров без зоны считаем время московским, независимо от часов
-// компьютера с демоном. Индексаторы с часовым поясом сравниваем по моменту.
+// Время без явного смещения на трекерах — московское.
 var topZone = time.FixedZone("MSK", 3*60*60)
 
 func inTopWindow(t, now time.Time) bool {
 	return !t.IsZero() && !t.After(now) && t.After(now.Add(-24*time.Hour))
 }
 
-// rutorDate читает дату вида «07 Окт 26».
 func rutorDate(s string) (time.Time, bool) {
 	f := strings.Fields(strings.ReplaceAll(rutorSpaces.Replace(s), "\u00a0", " "))
 	if len(f) != 3 {
@@ -57,10 +44,7 @@ func rutorDate(s string) (time.Time, bool) {
 
 // Вчера допускается только в самом суточном блоке rutor: там границу
 // определяет трекер. У обычных разделов нет ни часа, ни такой гарантии.
-func freshDay(it rutorItem, now time.Time) bool {
-	return rutorInWindow(it, now, true)
-}
-
+func freshDay(it rutorItem, now time.Time) bool { return rutorInWindow(it, now, true) }
 func rutorInWindow(it rutorItem, now time.Time, dailyBlock bool) bool {
 	d, ok := rutorDate(it.Date)
 	if !ok {
@@ -71,7 +55,6 @@ func rutorInWindow(it rutorItem, now time.Time, dailyBlock bool) bool {
 	return d.Equal(today) || (dailyBlock && d.Equal(today.AddDate(0, 0, -1)))
 }
 
-// mergeTop сводит выдачи без повторов и сортирует по сидам.
 func mergeTop(lists ...[]rutorItem) []rutorItem {
 	seen := map[string]bool{}
 	var out []rutorItem
@@ -95,203 +78,160 @@ func mergeTop(lists ...[]rutorItem) []rutorItem {
 	return out
 }
 
-// top24Wait — сколько ждать индексаторы: поиск по сорока названиям через
-// JacRed или Jackett бывает долгим, а ТОП не должен висеть из-за одного
-// медленного источника.
-const top24Wait = 20 * time.Second
+const top24Wait = 8 * time.Second
+const top24Grace = 2 * time.Second
+const top24TrendWait = 12 * time.Second
 
-type topPart struct {
-	items []rutorItem
-	err   error
+// В тестах Кинозал заменяется локальным источником.
+var top24KinozalSource func(*Comp) ([]rutorItem, error)
+
+type topPage struct {
+	source string
+	items  []rutorItem
+	err    error
+	daily  bool
 }
 
-// top24KinozalSource — ТОП суток с Кинозала. Переменная, а не прямой вызов:
-// проверка ТОПа не должна ходить в сеть, и тест подменяет источник.
-var top24KinozalSource = func(c *Comp) ([]rutorItem, error) { return c.top24FromKinozal() }
+func (c *Comp) fetchTop24All() ([]rutorItem, string, error) { return c.collectTop24(nil) }
 
-// fetchTop24All собирает ТОП суток из всех доступных источников разом: rutor
-// (если не выключен), Кинозал (встроен, ключей не нужно) и индексаторы
-// (JacRed, Jackett, Prowlarr). Ни один из них не обязателен — хватает любого.
-//
-// Прежде ТОП держался на rutor: без него оставались только индексаторы, а их
-// у большинства нет, — и ТОП не собирался вовсе. Кинозал отвечает и тогда,
-// когда rutor закрыт. source — источники через «+»: «rutor», «kinozal»,
-// «indexers», «rutor+kinozal» и т. д.
-func (c *Comp) fetchTop24All() ([]rutorItem, string, error) {
-	rch := make(chan topPart, 1)
-	kch := make(chan topPart, 1)
-	ich := make(chan topPart, 1)
-	useRutor := rutorEnabled()
-	useIdx := len(curCfg().TorznabSources) > 0
-	if useRutor {
-		go func() {
-			items, err := c.top24FromRutor()
-			rch <- topPart{items, err}
-		}()
-	}
-	go func() {
-		items, err := top24KinozalSource(c)
-		kch <- topPart{items, err}
-	}()
-	if useIdx {
-		go func() {
-			items, err := c.top24FromIndexers()
-			ich <- topPart{items, err}
-		}()
-	}
-	var (
-		rut, kz, idx        topPart
-		rchCh, kchCh, ichCh = rch, kch, ich
-	)
-	if !useRutor {
-		rut.err = errRutorOff
-		rchCh = nil
-	}
-	if !useIdx {
-		idx.err = errors.New("индексаторы не подключены (Настройки → Torznab, например JacRed)")
-		ichCh = nil
-	}
-
+func (c *Comp) collectTop24(first func([]rutorItem, string)) ([]rutorItem, string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), top24Wait)
 	defer cancel()
-	var graceCh <-chan time.Time
-
-	for rchCh != nil || kchCh != nil || ichCh != nil {
-		select {
-		case rut = <-rchCh:
-			rchCh = nil
-			// Если rutor уже вернул раздачи, даём Кинозалу и индексаторам
-			// короткое окно (2 с) на дополнение, чтобы мёртвые зеркала не
-			// задерживали показ ТОП-24 на 10–20 секунд.
-			if rut.err == nil && len(rut.items) > 0 && graceCh == nil && (kchCh != nil || ichCh != nil) {
-				t := time.NewTimer(2 * time.Second)
-				defer t.Stop()
-				graceCh = t.C
+	pages := make(chan topPage)
+	pending := 0
+	start := func(source string, daily bool, fetch func() ([]rutorItem, error)) {
+		pending++
+		go func() {
+			rows, err := fetch()
+			select {
+			case pages <- topPage{source, rows, err, daily}:
+			case <-ctx.Done():
 			}
-		case kz = <-kchCh:
-			kchCh = nil
-		case idx = <-ichCh:
-			ichCh = nil
-		case <-graceCh:
-			if kchCh != nil {
-				kz.err = errors.New("кинозал не успел дополнить ТОП")
-				kchCh = nil
-			}
-			if ichCh != nil {
-				idx.err = errors.New("индексаторы не успели дополнить ТОП")
-				ichCh = nil
-			}
-		case <-ctx.Done():
-			if rchCh != nil {
-				rut.err = errors.New("rutor не ответил вовремя")
-				rchCh = nil
-			}
-			if kchCh != nil {
-				kz.err = errors.New("кинозал не ответил вовремя")
-				kchCh = nil
-			}
-			if ichCh != nil {
-				idx.err = errors.New("индексаторы не ответили вовремя")
-				ichCh = nil
-			}
-		}
+		}()
 	}
-	var (
-		lists   [][]rutorItem
-		sources []string
-	)
-	if rut.err == nil && len(rut.items) > 0 {
-		lists, sources = append(lists, rut.items), append(sources, "rutor")
-	}
-	if idx.err == nil && len(idx.items) > 0 {
-		lists, sources = append(lists, idx.items), append(sources, "indexers")
-	}
-	if kz.err == nil && len(kz.items) > 0 {
-		// Раздача Кинозала без магнита, а та же раздача с rutor или из
-		// индексатора запускается сразу: повтор с Кинозала не нужен.
-		var withMagnet []rutorItem
-		for _, l := range lists {
-			withMagnet = append(withMagnet, l...)
-		}
-		if items := dropSameRelease(kz.items, withMagnet); len(items) > 0 {
-			lists = append(lists, items)
-		}
-		sources = append(sources, "kinozal")
-	}
-	if len(lists) > 0 {
-		return mergeTop(lists...), strings.Join(sources, "+"), nil
-	}
-	var why []string
-	if useRutor {
-		why = append(why, errText(rut.err, "rutor пуст"))
+	reasons := map[string]error{}
+	if rutorEnabled() {
+		// Сначала находим рабочий адрес, чтобы не перебирать зеркала восемь раз.
+		start("rutor", true, func() ([]rutorItem, error) { return c.fetchRutorTopCtx(ctx) })
 	} else {
-		why = append(why, "rutor выключен")
+		reasons["rutor"] = errors.New("rutor выключен")
 	}
-	why = append(why, errText(kz.err, "кинозал пуст"))
-	why = append(why, errText(idx.err, "индексаторы ничего не нашли"))
-	return nil, "", errors.New(strings.Join(why, "; "))
-}
-
-// top24KinozalCats — видеоразделы Кинозала для ТОПа суток: все фильмы, все
-// сериалы, все мультфильмы (аниме лежит внутри мультфильмов).
-var top24KinozalCats = []int{1002, 1001, 1003}
-
-// top24FromKinozal запрашивает оба календарных дня и проверяет время
-// каждой публикации. Пустой вчерашний раздел не отменяет остальные запросы.
-func (c *Comp) top24FromKinozal() ([]rutorItem, error) {
-	type job struct{ cat, when int }
-	jobs := []job{{1002, kzYesterday}}
-	for _, when := range []int{kzToday, kzYesterday} {
-		for _, cat := range top24KinozalCats {
-			if cat == 1002 && when == kzYesterday {
+	if mock := top24KinozalSource; mock != nil {
+		start("kinozal", false, func() ([]rutorItem, error) { return mock(c) })
+	} else {
+		for _, when := range []int{kzToday, kzYesterday} {
+			for _, cat := range top24KinozalCats {
+				start("kinozal", false, func() ([]rutorItem, error) {
+					rows, err := c.fetchKinozalBrowseCtx(ctx, cat, when, 0)
+					now := time.Now()
+					return topFilter(rows, func(it rutorItem) bool { return inTopWindow(it.postedAt, now) }), err
+				})
+			}
+		}
+	}
+	srcs := curCfg().TorznabSources
+	if len(srcs) == 0 {
+		reasons["indexers"] = errors.New("индексаторы не подключены (Настройки → Torznab, например JacRed)")
+	}
+	// Только две ленты на индексатор. Поиск по трендам TMDB (~40 запросов)
+	// запускается не здесь, а ниже — лишь если вообще ничего не собралось:
+	// обычный ТОП он тормозить и долбить индексатор не должен.
+	for _, s := range srcs {
+		for _, cat := range torznabCatsTop {
+			start("indexers", false, func() ([]rutorItem, error) { return topFeed(ctx, s, cat, time.Now()) })
+		}
+	}
+	var grace <-chan time.Time
+	bySource := map[string][]rutorItem{}
+collect:
+	for pending > 0 {
+		select {
+		case <-ctx.Done():
+			for _, s := range []string{"rutor", "kinozal", "indexers"} {
+				if reasons[s] == nil {
+					reasons[s] = errors.New(s + ": время ожидания истекло")
+				}
+			}
+			break collect
+		case <-grace:
+			break collect
+		case p := <-pages:
+			pending--
+			if p.daily && (p.err == nil || strings.Contains(p.err.Error(), "пустая страница")) {
+				for _, cat := range top24Cats {
+					start("rutor", false, func() ([]rutorItem, error) {
+						return c.fetchRutorFromCtx(ctx, "/browse/0/"+itoa(cat)+"/0/0", func(doc string) []rutorItem { return parseRutorRows(doc, 0) })
+					})
+				}
+			}
+			if p.err != nil {
+				reasons[p.source] = p.err
 				continue
 			}
-			jobs = append(jobs, job{cat, when})
-		}
-	}
-	first, firstErr := c.fetchKinozalBrowse(jobs[0].cat, jobs[0].when, 0)
-	var (
-		mu    sync.Mutex
-		wg    sync.WaitGroup
-		lists = [][]rutorItem{first}
-	)
-	for _, j := range jobs[1:] {
-		wg.Add(1)
-		go func(j job) {
-			defer wg.Done()
-			items, err := c.fetchKinozalBrowse(j.cat, j.when, 0)
-			if err != nil {
-				return
+			if p.source == "rutor" {
+				now := time.Now()
+				p.items = topFilter(p.items, func(it rutorItem) bool { return rutorInWindow(it, now, p.daily) })
 			}
-			mu.Lock()
-			lists = append(lists, items)
-			mu.Unlock()
-		}(j)
-	}
-	wg.Wait()
-	now := time.Now()
-	for i, list := range lists {
-		var kept []rutorItem
-		for _, it := range list {
-			if inTopWindow(it.postedAt, now) {
-				kept = append(kept, it)
+			if len(p.items) == 0 {
+				continue
+			}
+			bySource[p.source] = append(bySource[p.source], p.items...)
+			if grace == nil {
+				grace = time.After(top24Grace)
+				if first != nil && pending > 0 {
+					first(mergeTop(p.items), p.source)
+				}
 			}
 		}
-		lists[i] = kept
 	}
-	out := mergeTop(lists...)
-	if len(out) == 0 {
-		if len(lists) == 1 && firstErr != nil {
-			return nil, firstErr
+	if len(bySource) == 0 {
+		// Последний резерв: индексатор, который не отдаёт ленту последних
+		// без запроса (часть Jackett/Prowlarr), при недоступных rutor и
+		// Кинозале иначе оставил бы ТОП пустым. Ищем тренды TMDB по
+		// названиям, но с потолком времени: это спасение, а не основной путь.
+		if len(srcs) > 0 && tmdbConfigured() {
+			tctx, tcancel := context.WithTimeout(context.Background(), top24TrendWait)
+			items, terr := c.top24FromTrends(tctx)
+			tcancel()
+			if terr == nil && len(items) > 0 {
+				return items, "indexers", nil
+			}
+			if terr != nil {
+				reasons["indexers"] = errors.New(errText(reasons["indexers"], "в лентах нет свежих раздач") + "; поиск по трендам: " + terr.Error())
+			}
 		}
-		return nil, errors.New("кинозал: свежих раздач нет")
+		return nil, "", errors.New(strings.Join([]string{errText(reasons["rutor"], "rutor пуст"), errText(reasons["kinozal"], "кинозал пуст"), errText(reasons["indexers"], "в лентах нет свежих раздач")}, "; "))
 	}
-	return out, nil
+	var sources []string
+	for _, s := range []string{"rutor", "indexers", "kinozal"} {
+		if len(bySource[s]) > 0 {
+			sources = append(sources, s)
+		}
+	}
+	withMagnet := mergeTop(bySource["rutor"], bySource["indexers"])
+	return mergeTop(withMagnet, dropSameRelease(bySource["kinozal"], withMagnet)), strings.Join(sources, "+"), nil
+}
+
+func topFilter(rows []rutorItem, keep func(rutorItem) bool) []rutorItem {
+	var out []rutorItem
+	for _, it := range rows {
+		if keep(it) {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+func topFeed(ctx context.Context, s TorznabSource, cat string, now time.Time) ([]rutorItem, error) {
+	items, err := fetchTorznabCtx(ctx, s.URL, s.APIKey, "", cat, 0)
+	if err != nil {
+		return nil, errors.New(s.Name + ": " + err.Error())
+	}
+	return topFilter(items, func(it rutorItem) bool { return freshIndexItem(it, now) }), nil
 }
 
 // dropSameRelease убирает из items раздачи, которые уже есть в other с
-// магнитом: то же название и год, размер в пределах 3 %. Сравнение по
-// названию и размеру, потому что у раздач Кинозала нет хеша.
+// магнитом: то же название и год, размер в пределах 3 %.
 func dropSameRelease(items, other []rutorItem) []rutorItem {
 	type key struct {
 		name, year string
@@ -333,10 +273,6 @@ func dropSameRelease(items, other []rutorItem) []rutorItem {
 	return out
 }
 
-// releaseNameYear — русское название раздачи и год для сравнения раздач
-// разных трекеров. Название обрезается на первом «/», «(», «[» или «|»: у
-// rutor год стоит в скобках сразу за названием («Дюна (2024) WEB-DL»), у
-// Кинозала — через косую черту («Дюна / Dune / 2024 / …»).
 func releaseNameYear(title string) (name, year string) {
 	_, year = kinozalTitleParts(title)
 	name = title
@@ -345,7 +281,6 @@ func releaseNameYear(title string) (name, year string) {
 	}
 	return normTitle(name), year
 }
-
 func errText(err error, empty string) string {
 	if err != nil {
 		return err.Error()
@@ -353,81 +288,6 @@ func errText(err error, empty string) string {
 	return empty
 }
 
-// top24FromRutor — блок «Топ за 24 часа» и свежие раздачи видеоразделов rutor.
-func (c *Comp) top24FromRutor() ([]rutorItem, error) {
-	// Сначала забираем /top/1: если основной домен заблокирован без VPN, один
-	// проход находит живое зеркало (setRutorGood), и восемь запросов по
-	// разделам не бьются разом в мёртвые домены. Если не ответил ни один —
-	// выходим сразу, не нагружая сеть.
-	block, topErr := c.fetchRutorTop()
-	if topErr != nil && !strings.Contains(topErr.Error(), "пустая страница") {
-		return nil, topErr
-	}
-	var (
-		mu    sync.Mutex
-		wg    sync.WaitGroup
-		fresh [][]rutorItem
-	)
-	now := time.Now()
-	var daily []rutorItem
-	for _, it := range block {
-		if freshDay(it, now) {
-			daily = append(daily, it)
-		}
-	}
-	for _, cat := range top24Cats {
-		wg.Add(1)
-		go func(cat int) {
-			defer wg.Done()
-			items, err := c.fetchRutorFrom("/browse/0/"+itoa(cat)+"/0/0", func(doc string) []rutorItem {
-				return parseRutorRows(doc, 0)
-			})
-			if err != nil {
-				return
-			}
-			var day []rutorItem
-			for _, it := range items {
-				if rutorInWindow(it, now, false) {
-					day = append(day, it)
-				}
-			}
-			mu.Lock()
-			fresh = append(fresh, day)
-			mu.Unlock()
-		}(cat)
-	}
-	wg.Wait()
-	if out := mergeTop(append([][]rutorItem{daily}, fresh...)...); len(out) > 0 {
-		return out, nil
-	}
-	if topErr != nil {
-		return nil, topErr
-	}
-	return nil, errors.New("rutor: свежих раздач нет")
-}
-
-// Лента быстрее десятков поисков и не привязана к одному набору фильмов.
-// Если её нет, пробуем тренды, но с тем же ограничением на дату раздачи.
-func (c *Comp) top24FromIndexers() ([]rutorItem, error) {
-	if len(curCfg().TorznabSources) == 0 {
-		return nil, errors.New("индексаторы не подключены (Настройки → Torznab, например JacRed)")
-	}
-	items, feedErr := c.top24FromFeeds(time.Now())
-	if feedErr == nil || !tmdbConfigured() {
-		return items, feedErr
-	}
-	items, err := c.top24FromTrends()
-	if err != nil {
-		return nil, errors.New(err.Error() + "; лента индексаторов: " + feedErr.Error())
-	}
-	return items, nil
-}
-
-// torznabCatsTop — категории Torznab для ленты: фильмы и сериалы (аниме и
-// мультфильмы лежат внутри них).
-var torznabCatsTop = []string{"2000", "5000"}
-
-// torznabDate читает дату раздачи из ленты: RSS (RFC 1123) или ISO 8601.
 func torznabDate(s string) (time.Time, bool) {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -438,8 +298,6 @@ func torznabDate(s string) (time.Time, bool) {
 			return t, true
 		}
 	}
-	// Для дат без часового пояса принимаем московское время.
-	// Явное смещение в RFC3339 или RSS всегда имеет приоритет.
 	for _, layout := range []string{"2006-01-02T15:04:05", "2006-01-02 15:04:05"} {
 		if t, err := time.ParseInLocation(layout, s, topZone); err == nil {
 			return t, true
@@ -448,55 +306,29 @@ func torznabDate(s string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-func freshIndexItem(it rutorItem, now time.Time) bool {
-	t, ok := torznabDate(it.Date)
-	return ok && inTopWindow(t, now)
-}
-
-// top24FromFeeds отбирает только публикации за последние 24 часа.
+// Для проверки отдельной ленты с заданным моментом отсечения.
 func (c *Comp) top24FromFeeds(now time.Time) ([]rutorItem, error) {
-	srcs := curCfg().TorznabSources
-	var (
-		mu    sync.Mutex
-		wg    sync.WaitGroup
-		lists [][]rutorItem
-		errs  []string
-	)
-	for _, s := range srcs {
+	var lists [][]rutorItem
+	var lastErr error
+	for _, s := range curCfg().TorznabSources {
 		for _, cat := range torznabCatsTop {
-			wg.Add(1)
-			go func(name, addr, key, cat string) {
-				defer wg.Done()
-				items, err := fetchTorznab(addr, key, "", cat, 0)
-				mu.Lock()
-				defer mu.Unlock()
-				if err != nil {
-					errs = append(errs, name+": "+err.Error())
-					return
-				}
-				var day []rutorItem
-				for _, it := range items {
-					if freshIndexItem(it, now) {
-						day = append(day, it)
-					}
-				}
-				lists = append(lists, day)
-			}(s.Name, s.URL, s.APIKey, cat)
+			rows, err := topFeed(context.Background(), s, cat, now)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			lists = append(lists, rows)
 		}
 	}
-	wg.Wait()
-	out := mergeTop(lists...)
-	if len(out) == 0 {
-		if len(errs) > 0 {
-			return nil, errors.New(errs[0])
-		}
-		return nil, errors.New("в ленте нет свежих раздач (индексатор не отдаёт последние без запроса)")
+	if rows := mergeTop(lists...); len(rows) > 0 {
+		return rows, nil
 	}
-	return out, nil
+	if lastErr == nil {
+		lastErr = errors.New("в ленте нет свежих раздач")
+	}
+	return nil, lastErr
 }
 
-// Сначала проверяем публикацию, затем сравниваем сиды. Тренд дня TMDB
-// сам по себе не говорит ничего о возрасте раздачи.
 func bestDailyRelease(items []rutorItem, title string, now time.Time) int {
 	best := -1
 	for i, it := range items {
@@ -510,45 +342,84 @@ func bestDailyRelease(items []rutorItem, title string, now time.Time) int {
 	return best
 }
 
-// top24FromTrends — тренды TMDB за день, найденные через индексаторы. По
-// каждому названию берётся раздача с наибольшим числом сидов.
-func (c *Comp) top24FromTrends() ([]rutorItem, error) {
-	var titles []string
-	for _, kind := range []string{"movie", "tv"} {
-		u, _ := discoverURL(kind, "", "any", "trending_day", 1)
-		body, err := discoverFetch(u)
-		if err != nil {
-			continue
-		}
-		items, _, err := parseDiscover(body, kind, "any", "trending_day")
-		if err != nil {
-			continue
-		}
-		for _, it := range items {
-			titles = append(titles, it.Title)
-		}
-	}
-	if len(titles) == 0 {
-		return nil, errors.New("TMDB не ответил")
-	}
+func freshIndexItem(it rutorItem, now time.Time) bool {
+	t, ok := torznabDate(it.Date)
+	return ok && inTopWindow(t, now)
+}
+
+// trendTitles — названия трендов TMDB за день (фильмы и сериалы, ~40).
+// Переменная, а не прямой вызов: тест подменяет источник, в сеть не ходит.
+var trendTitles = fetchTrendTitles
+
+func fetchTrendTitles(ctx context.Context) ([]string, error) {
 	var (
-		mu  sync.Mutex
-		wg  sync.WaitGroup
-		out []rutorItem
+		mu     sync.Mutex
+		wg     sync.WaitGroup
+		titles []string
 	)
-	lanes := make(chan struct{}, 4)
-	for _, t := range titles {
+	for _, kind := range []string{"movie", "tv"} {
 		wg.Add(1)
-		go func(t string) {
+		go func(kind string) {
 			defer wg.Done()
-			lanes <- struct{}{}
-			defer func() { <-lanes }()
-			res, err := c.torznabSearchAll(t, "", 0)
+			u, _ := discoverURL(kind, "", "any", "trending_day", 1)
+			body, err := discoverFetchCtx(ctx, u)
 			if err != nil {
 				return
 			}
-			best := bestDailyRelease(res.Items, t, time.Now())
-			if best >= 0 {
+			items, _, err := parseDiscover(body, kind, "any", "trending_day")
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			for _, it := range items {
+				titles = append(titles, it.Title)
+			}
+			mu.Unlock()
+		}(kind)
+	}
+	wg.Wait()
+	if len(titles) == 0 {
+		return nil, errors.New("TMDB не ответил")
+	}
+	return titles, nil
+}
+
+// top24FromTrends — резервный ТОП: тренды TMDB за день, найденные через
+// индексаторы поиском по названию. Сначала проверяется дата публикации
+// (окно 24 часа), затем сравниваются сиды: тренд дня сам по себе ничего
+// не говорит о возрасте раздачи.
+func (c *Comp) top24FromTrends(ctx context.Context) ([]rutorItem, error) {
+	titles, err := trendTitles(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var (
+		mu   sync.Mutex
+		wg   sync.WaitGroup
+		out  []rutorItem
+		seen = map[string]bool{}
+	)
+	lanes := make(chan struct{}, 4)
+	for _, t := range titles {
+		key := strings.ToLower(strings.TrimSpace(t))
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		wg.Add(1)
+		go func(t string) {
+			defer wg.Done()
+			select {
+			case lanes <- struct{}{}:
+				defer func() { <-lanes }()
+			case <-ctx.Done():
+				return
+			}
+			res, err := c.torznabSearchAllCtx(ctx, t, "", 0)
+			if err != nil {
+				return
+			}
+			if best := bestDailyRelease(res.Items, t, time.Now()); best >= 0 {
 				mu.Lock()
 				out = append(out, res.Items[best])
 				mu.Unlock()
@@ -557,7 +428,7 @@ func (c *Comp) top24FromTrends() ([]rutorItem, error) {
 	}
 	wg.Wait()
 	if len(out) == 0 {
-		return nil, errors.New("индексаторы ничего не нашли")
+		return nil, errors.New("индексаторы ничего свежего по трендам не нашли")
 	}
 	return mergeTop(out), nil
 }
