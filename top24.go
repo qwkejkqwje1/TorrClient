@@ -30,6 +30,14 @@ var rutorMonths = map[string]time.Month{
 	"июл": 7, "авг": 8, "сен": 9, "окт": 10, "ноя": 11, "дек": 12,
 }
 
+// Для трекеров без зоны считаем время московским, независимо от часов
+// компьютера с демоном. Индексаторы с часовым поясом сравниваем по моменту.
+var topZone = time.FixedZone("MSK", 3*60*60)
+
+func inTopWindow(t, now time.Time) bool {
+	return !t.IsZero() && !t.After(now) && t.After(now.Add(-24*time.Hour))
+}
+
 // rutorDate читает дату вида «07 Окт 26».
 func rutorDate(s string) (time.Time, bool) {
 	f := strings.Fields(strings.ReplaceAll(rutorSpaces.Replace(s), "\u00a0", " "))
@@ -43,18 +51,24 @@ func rutorDate(s string) (time.Time, bool) {
 	if y < 100 {
 		y += 2000
 	}
-	return time.Date(y, m, d, 0, 0, 0, 0, time.Local), true
+	dt := time.Date(y, m, d, 0, 0, 0, 0, topZone)
+	return dt, dt.Day() == d
 }
 
-// freshDay — раздача вышла сегодня или вчера: rutor пишет дату без времени,
-// поэтому «за сутки» — это два календарных дня.
+// Вчера допускается только в самом суточном блоке rutor: там границу
+// определяет трекер. У обычных разделов нет ни часа, ни такой гарантии.
 func freshDay(it rutorItem, now time.Time) bool {
+	return rutorInWindow(it, now, true)
+}
+
+func rutorInWindow(it rutorItem, now time.Time, dailyBlock bool) bool {
 	d, ok := rutorDate(it.Date)
 	if !ok {
 		return false
 	}
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
-	return !d.Before(today.AddDate(0, 0, -1)) && !d.After(today.AddDate(0, 0, 1))
+	now = now.In(topZone)
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, topZone)
+	return d.Equal(today) || (dailyBlock && d.Equal(today.AddDate(0, 0, -1)))
 }
 
 // mergeTop сводит выдачи без повторов и сортирует по сидам.
@@ -222,10 +236,8 @@ func (c *Comp) fetchTop24All() ([]rutorItem, string, error) {
 // сериалы, все мультфильмы (аниме лежит внутри мультфильмов).
 var top24KinozalCats = []int{1002, 1001, 1003}
 
-// top24FromKinozal — раздачи видеоразделов Кинозала за сегодня и вчера по
-// сидам (как «за сутки» у rutor: дата там тоже без времени). Первым идёт
-// вчерашний раздел фильмов — он не бывает пустым и заодно находит живое
-// зеркало; остальные запросы идут разом уже к нему.
+// top24FromKinozal запрашивает оба календарных дня и проверяет время
+// каждой публикации. Пустой вчерашний раздел не отменяет остальные запросы.
 func (c *Comp) top24FromKinozal() ([]rutorItem, error) {
 	type job struct{ cat, when int }
 	jobs := []job{{1002, kzYesterday}}
@@ -237,10 +249,7 @@ func (c *Comp) top24FromKinozal() ([]rutorItem, error) {
 			jobs = append(jobs, job{cat, when})
 		}
 	}
-	first, err := c.fetchKinozalBrowse(jobs[0].cat, jobs[0].when, 0)
-	if err != nil {
-		return nil, err
-	}
+	first, firstErr := c.fetchKinozalBrowse(jobs[0].cat, jobs[0].when, 0)
 	var (
 		mu    sync.Mutex
 		wg    sync.WaitGroup
@@ -260,8 +269,21 @@ func (c *Comp) top24FromKinozal() ([]rutorItem, error) {
 		}(j)
 	}
 	wg.Wait()
+	now := time.Now()
+	for i, list := range lists {
+		var kept []rutorItem
+		for _, it := range list {
+			if inTopWindow(it.postedAt, now) {
+				kept = append(kept, it)
+			}
+		}
+		lists[i] = kept
+	}
 	out := mergeTop(lists...)
 	if len(out) == 0 {
+		if len(lists) == 1 && firstErr != nil {
+			return nil, firstErr
+		}
 		return nil, errors.New("кинозал: свежих раздач нет")
 	}
 	return out, nil
@@ -347,6 +369,12 @@ func (c *Comp) top24FromRutor() ([]rutorItem, error) {
 		fresh [][]rutorItem
 	)
 	now := time.Now()
+	var daily []rutorItem
+	for _, it := range block {
+		if freshDay(it, now) {
+			daily = append(daily, it)
+		}
+	}
 	for _, cat := range top24Cats {
 		wg.Add(1)
 		go func(cat int) {
@@ -359,7 +387,7 @@ func (c *Comp) top24FromRutor() ([]rutorItem, error) {
 			}
 			var day []rutorItem
 			for _, it := range items {
-				if freshDay(it, now) {
+				if rutorInWindow(it, now, false) {
 					day = append(day, it)
 				}
 			}
@@ -369,38 +397,30 @@ func (c *Comp) top24FromRutor() ([]rutorItem, error) {
 		}(cat)
 	}
 	wg.Wait()
-	if len(block) > 0 || len(fresh) > 0 {
-		return mergeTop(append([][]rutorItem{block}, fresh...)...), nil
+	if out := mergeTop(append([][]rutorItem{daily}, fresh...)...); len(out) > 0 {
+		return out, nil
 	}
 	if topErr != nil {
 		return nil, topErr
 	}
-	return nil, errors.New("rutor не отвечает")
+	return nil, errors.New("rutor: свежих раздач нет")
 }
 
-// top24FromIndexers — ТОП суток через индексаторы. С ключом TMDB это тренды дня,
-// найденные по названиям; без ключа (или если TMDB не ответил) — свежие раздачи
-// фильмов и сериалов прямо из ленты индексатора.
+// Лента быстрее десятков поисков и не привязана к одному набору фильмов.
+// Если её нет, пробуем тренды, но с тем же ограничением на дату раздачи.
 func (c *Comp) top24FromIndexers() ([]rutorItem, error) {
 	if len(curCfg().TorznabSources) == 0 {
 		return nil, errors.New("индексаторы не подключены (Настройки → Torznab, например JacRed)")
 	}
-	var trendErr error
-	if tmdbConfigured() {
-		items, err := c.top24FromTrends()
-		if err == nil {
-			return items, nil
-		}
-		trendErr = err
+	items, feedErr := c.top24FromFeeds(time.Now())
+	if feedErr == nil || !tmdbConfigured() {
+		return items, feedErr
 	}
-	items, err := c.top24FromFeeds(time.Now())
-	if err == nil {
-		return items, nil
+	items, err := c.top24FromTrends()
+	if err != nil {
+		return nil, errors.New(err.Error() + "; лента индексаторов: " + feedErr.Error())
 	}
-	if trendErr != nil {
-		return nil, errors.New(trendErr.Error() + "; лента индексаторов: " + err.Error())
-	}
-	return nil, err
+	return items, nil
 }
 
 // torznabCatsTop — категории Torznab для ленты: фильмы и сериалы (аниме и
@@ -413,19 +433,27 @@ func torznabDate(s string) (time.Time, bool) {
 	if s == "" {
 		return time.Time{}, false
 	}
-	for _, layout := range []string{time.RFC1123Z, time.RFC1123, time.RFC3339, "2006-01-02T15:04:05", "2006-01-02 15:04:05", "Mon, 02 Jan 2006 15:04:05 -0700"} {
+	for _, layout := range []string{time.RFC1123Z, time.RFC1123, time.RFC3339} {
 		if t, err := time.Parse(layout, s); err == nil {
+			return t, true
+		}
+	}
+	// Для дат без часового пояса принимаем московское время.
+	// Явное смещение в RFC3339 или RSS всегда имеет приоритет.
+	for _, layout := range []string{"2006-01-02T15:04:05", "2006-01-02 15:04:05"} {
+		if t, err := time.ParseInLocation(layout, s, topZone); err == nil {
 			return t, true
 		}
 	}
 	return time.Time{}, false
 }
 
-// top24FromFeeds спрашивает каждый индексатор без запроса — это лента
-// последних раздач — и оставляет вышедшие за последние сутки с запасом в
-// несколько часов (индексаторы отдают время в UTC, а часовые пояса бывают
-// кривыми). Раздачи без понятной даты отбрасываются: суточным ТОПом их не
-// назвать.
+func freshIndexItem(it rutorItem, now time.Time) bool {
+	t, ok := torznabDate(it.Date)
+	return ok && inTopWindow(t, now)
+}
+
+// top24FromFeeds отбирает только публикации за последние 24 часа.
 func (c *Comp) top24FromFeeds(now time.Time) ([]rutorItem, error) {
 	srcs := curCfg().TorznabSources
 	var (
@@ -448,7 +476,7 @@ func (c *Comp) top24FromFeeds(now time.Time) ([]rutorItem, error) {
 				}
 				var day []rutorItem
 				for _, it := range items {
-					if t, ok := torznabDate(it.Date); ok && now.Sub(t) < 30*time.Hour && t.Sub(now) < 12*time.Hour {
+					if freshIndexItem(it, now) {
 						day = append(day, it)
 					}
 				}
@@ -465,6 +493,21 @@ func (c *Comp) top24FromFeeds(now time.Time) ([]rutorItem, error) {
 		return nil, errors.New("в ленте нет свежих раздач (индексатор не отдаёт последние без запроса)")
 	}
 	return out, nil
+}
+
+// Сначала проверяем публикацию, затем сравниваем сиды. Тренд дня TMDB
+// сам по себе не говорит ничего о возрасте раздачи.
+func bestDailyRelease(items []rutorItem, title string, now time.Time) int {
+	best := -1
+	for i, it := range items {
+		if !freshIndexItem(it, now) || !matchSub(it.Title, title) {
+			continue
+		}
+		if best < 0 || it.Seed > items[best].Seed {
+			best = i
+		}
+	}
+	return best
 }
 
 // top24FromTrends — тренды TMDB за день, найденные через индексаторы. По
@@ -504,15 +547,7 @@ func (c *Comp) top24FromTrends() ([]rutorItem, error) {
 			if err != nil {
 				return
 			}
-			best := -1
-			for i, it := range res.Items {
-				if !matchSub(it.Title, t) {
-					continue
-				}
-				if best < 0 || it.Seed > res.Items[best].Seed {
-					best = i
-				}
-			}
+			best := bestDailyRelease(res.Items, t, time.Now())
 			if best >= 0 {
 				mu.Lock()
 				out = append(out, res.Items[best])

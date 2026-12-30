@@ -120,7 +120,11 @@ func TestTorznabCatForRutor(t *testing.T) {
 // Когда rutor уже отдал свежие раздачи, мёртвые зеркала Кинозала не держат
 // ТОП-24 дольше короткого окна ожидания (2 с).
 func TestTop24DoesNotStallOnSlowKinozal(t *testing.T) {
-	doc := loadFixture(t, "rutor_top.html")
+	// Проверяем ожидание, а не возраст сохранённой HTML-страницы.
+	now := time.Now().In(topZone)
+	month := []string{"", "Янв", "Фев", "Мар", "Апр", "Май", "Июн", "Июл", "Авг", "Сен", "Окт", "Ноя", "Дек"}[now.Month()]
+	today := fmt.Sprintf("%02d&nbsp;%s&nbsp;%02d", now.Day(), month, now.Year()%100)
+	doc := strings.ReplaceAll(loadFixture(t, "rutor_top.html"), "20&nbsp;Сен&nbsp;26", today)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = fmt.Fprint(w, doc)

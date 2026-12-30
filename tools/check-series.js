@@ -785,6 +785,35 @@ call('state.viewed = [];');
     'в заголовке видно, сколько раздач в блоке суток',
     topHTML.slice(0, 90));
 
+  const dailySamples = [
+    'Дюна / Dune (2021) WEB-DL 1080p', 'Дюна / Dune / 2021 / UHD 2160p',
+    'Дюна (1984) BluRay 1080p', 'Линия (2026) S01E01', 'Линия (2026) S01E02',
+    'Без года 1080p', 'Без года 2160p',
+  ].map((title, i) => ({ title, seed: 90 - i, provider: 'top24' }));
+  const grouped = ctx.groupDailyFilms(dailySamples);
+  check(grouped.length === 6 && grouped[0] === dailySamples[0] && !grouped.includes(dailySamples[1]),
+    'сворачиваются только варианты фильма одного года, серии и раздачи без года остаются');
+  const topCalls = [];
+  sandbox.fetch = async url => {
+    topCalls.push(url);
+    return {ok:true, json:async () => ({ok:true, source:'rutor', items: dailySamples})};
+  };
+  call('$("#searchCat").value = "фильм"; state.searchState.isTop = false; state.searchState.exclude = ["дюна"]');
+  try {
+    await ctx.onTopClick(false);
+    await ctx.onTopClick(true);
+    check(topCalls.filter(u => u.startsWith('/api/top')).join(',') === '/api/top24,/api/top24?refresh=1',
+      'выбранная категория не подменяет суточный ТОП, повторный клик обновляет его');
+    check(topBox.innerHTML.includes('6 из 7') && topBox.innerHTML.includes('topVariantsBtn') && call('state.searchState.results.length') === 7,
+      'все версии доступны, старые слова-исключения не действуют');
+    call('state.searchState.allTopVariants = true');
+    ctx.paintResults(topBox);
+    check(topBox.innerHTML.includes('Свернуть версии') && topBox.innerHTML.includes('за последние 24 часа (7)'), 'все версии возвращаются без повторной загрузки');
+  } finally {
+    sandbox.fetch = wasTopFetch;
+    call('$("#searchCat").value = ""; state.searchState.allTopVariants = false');
+  }
+
   console.log('\n17. Подборки и фильтры библиотеки');
 
   /* Библиотека на сотни раздач без фильтров нечитаема, а единственного

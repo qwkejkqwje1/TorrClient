@@ -204,10 +204,10 @@ var (
 	// опираться на неё нельзя.
 	kzTitleRe = regexp.MustCompile(`(?s)<a href="(/details\.php\?id=\d+)"[^>]*>(.*?)</a>`)
 	// Дата заливки: «05.08.2026 в 21:08».
-	kzDateRe = regexp.MustCompile(`(\d{2}\.\d{2}\.\d{4}) в \d{2}:\d{2}`)
+	kzDateRe = regexp.MustCompile(`(\d{2}\.\d{2}\.\d{4}) в (\d{2}:\d{2})`)
 	// Свежие раздачи Кинозал датирует словами: «сегодня в 00:57», «вчера в
 	// 20:30». Без этой записи у раздач последних двух дней даты не было вовсе.
-	kzRelDateRe = regexp.MustCompile(`(сегодня|вчера) в \d{2}:\d{2}`)
+	kzRelDateRe = regexp.MustCompile(`(сегодня|вчера) в (\d{2}:\d{2})`)
 	// Раздел раздачи — картинка в первой ячейке: /pic/cat/18.gif.
 	kzCatRe = regexp.MustCompile(`/pic/cat/(\d+)\.gif`)
 	// Размер опознаётся по единице измерения, а не по классу ячейки: рядом стоят
@@ -344,8 +344,13 @@ const kinozalAdultCat = 16
 // медленно.
 func (c *Comp) fetchKinozalBrowse(cat, when, page int) ([]rutorItem, error) {
 	key := fmt.Sprintf("browse\x00%d\x00%d\x00%d", cat, when, page)
-	if items, ok := kinozalSearch.get(key); ok {
-		return items, nil
+	// У ТОП-24 собственный кэш. Повторный клик не должен брать ещё
+	// четыре минуты старую страницу «сегодня» или «вчера» из кэша поиска.
+	cacheable := when != kzToday && when != kzYesterday
+	if cacheable {
+		if items, ok := kinozalSearch.get(key); ok {
+			return items, nil
+		}
 	}
 	last, _ := kinozalLastGood.Load().(string)
 	officialOnly := false
@@ -357,7 +362,9 @@ func (c *Comp) fetchKinozalBrowse(cat, when, page int) ([]rutorItem, error) {
 		return nil, err
 	}
 	kept := dropKinozalAdult(items)
-	kinozalSearch.put(key, kept)
+	if cacheable {
+		kinozalSearch.put(key, kept)
+	}
 	return kept, nil
 }
 
@@ -442,7 +449,7 @@ func parseKinozalRows(doc, base string) []rutorItem {
 }
 
 func parseKinozalRow(row, base string) rutorItem {
-	return parseKinozalRowAt(row, base, time.Now())
+	return parseKinozalRowAt(row, base, time.Now().In(topZone))
 }
 
 // parseKinozalRowAt — разбор строки с явным «сейчас»: «сегодня» и «вчера»
@@ -453,14 +460,18 @@ func parseKinozalRowAt(row, base string, now time.Time) rutorItem {
 		it.Link = base + m[1]
 		it.Title = strings.TrimSpace(html.UnescapeString(kzTagsRe.ReplaceAllString(m[2], "")))
 	}
-	if m := kzDateRe.FindStringSubmatch(row); len(m) == 2 {
-		it.Date = m[1]
-	} else if m := kzRelDateRe.FindStringSubmatch(row); len(m) == 2 {
+	var clock string
+	if m := kzDateRe.FindStringSubmatch(row); len(m) == 3 {
+		it.Date, clock = m[1], m[2]
+	} else if m := kzRelDateRe.FindStringSubmatch(row); len(m) == 3 {
 		d := now
 		if m[1] == "вчера" {
 			d = d.AddDate(0, 0, -1)
 		}
-		it.Date = d.Format("02.01.2006")
+		it.Date, clock = d.Format("02.01.2006"), m[2]
+	}
+	if clock != "" {
+		it.postedAt, _ = time.ParseInLocation("02.01.2006 15:04", it.Date+" "+clock, now.Location())
 	}
 	if m := kzCatRe.FindStringSubmatch(row); len(m) == 2 {
 		it.Cat = atoiSafe(m[1])

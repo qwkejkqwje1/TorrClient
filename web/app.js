@@ -3369,7 +3369,8 @@ async function renderSearch(root) {
       </div>
     </div>
     <div class="quick collections">
-      <button id="top24Btn" class="top24btn">ТОП-24</button>
+      <button id="top24Btn" class="top24btn" title="Свежие раздачи всех разделов. Нажмите ещё раз, чтобы обновить">ТОП-24</button>
+      <button id="topSectionBtn" class="top24btn hidden" title="Популярные раздачи раздела без ограничения в 24 часа">ТОП раздела</button>
       <button id="popBtn" class="top24btn pop" title="Раздачи выбранной категории по числу сидов: rutor, а если он молчит — Кинозал и индексаторы">${raw(ico('film', 16))}Популярное</button>
       <button id="recBtn" title="Похожее на фильмы и сериалы из вашей библиотеки (нужен ключ TMDB)">${raw(ico('sparkles', 16))}Для вас</button>
       <span class="q-sep"></span>
@@ -3430,6 +3431,10 @@ async function renderSearch(root) {
   $$('[data-hqx]').forEach(b => b.addEventListener('click', () => { dropSearchHistory(b.dataset.hqx); const c = b.closest('.hq-chip'); if (c) c.remove(); }));
   { const c = $('#hqClear'); if (c) c.addEventListener('click', () => { saveSearchHistory([]); const q = c.closest('.quick'); if (q) q.remove(); }); }
   $('#top24Btn').addEventListener('click', () => onTopClick(true));
+  $('#topSectionBtn').addEventListener('click', () => {
+    const t = topSel();
+    if (t.sec) fetchTopCat(t.sec, t.label);
+  });
   $('#popBtn').addEventListener('click', () => fetchPopular());
   updateTopBtnLabel();
   paintResults($('#searchResults'));
@@ -3473,9 +3478,14 @@ function rutorCat() {
 }
 function updateTopBtnLabel() {
   const b = $('#top24Btn'); if (!b) return;
-  if (b.disabled) { b.textContent = 'Загрузка...'; return; }
+  const section = $('#topSectionBtn');
   const t = topSel();
-  b.textContent = t.sec ? 'ТОП-24: ' + t.label : 'ТОП-24';
+  if (section) {
+    section.disabled = b.disabled;
+    section.classList.toggle('hidden', !t.sec);
+    section.textContent = 'ТОП раздела: ' + t.label;
+  }
+  b.textContent = b.disabled ? 'Загрузка...' : 'ТОП-24';
 }
 
 // Фильтр качества раздачи.
@@ -3570,20 +3580,15 @@ function videoOnlyOn() {
   const st = state.searchState;
   if (st && st.showAll) return false;
   if (!videoOnlyPref()) return false;
+  if (st && st.isTop) return true;
   const el = $('#searchCat');
   const c = el ? el.value : '';
   return !(c === 'игры' || c === 'софт' || c === 'книги' || c === 'музыка');
 }
-/* Кнопка ТОП: без категории — ТОП суток со всех источников, с категорией —
-   ТОП раздела. Прежде здесь была ветка «источник Кинозал → его фильмы», но
-   она читала sd.provider у функции sd() и не срабатывала никогда; теперь
-   Кинозал и так входит в ТОП суток. */
+// Суточный ТОП не зависит от сохранённой категории поиска. У раздела
+// отдельная кнопка: там нет гарантии свежести за последние сутки.
 function onTopClick(manual) {
-  const t = topSel();
-  // Повторный клик по уже открытому ТОП-24 просит свежие данные мимо кэша
-  // (например, сразу после включения VPN); первый заход берёт прогретый кэш.
-  const force = !!manual && !!state.searchState.isTop;
-  return t.sec ? fetchTopCat(t.sec, t.label) : fetchTop24(force);
+  return fetchTop24(!!manual && !!state.searchState.isTop);
 }
 
 // История поиска: хранится 30 запросов (для автодополнения), кнопками
@@ -3647,7 +3652,7 @@ async function fetchTop24(force) {
   const button = $('#top24Btn');
   const el = $('#searchResults');
   if (!button) return;
-  button.disabled = true; button.textContent = 'Загрузка...';
+  button.disabled = true; updateTopBtnLabel();
   if (el) el.innerHTML = skeleton('Сбор ТОП-24 за последние 24 часа…');
   let resp = null;
   try {
@@ -3669,6 +3674,12 @@ async function fetchTop24(force) {
   state.searchState.q = '';
   state.searchState.topLabel = '';
   state.searchState.isTop = true;
+  state.searchState.exclude = [];
+  state.searchState.showAll = false;
+  state.searchState.status = resp.source ? ['Источники: ' + String(resp.source).split('+').map(s => s === 'kinozal' ? 'Кинозал' : s === 'indexers' ? 'индексаторы' : s).join(', ')] : [];
+  state.searchState.tznabOff = null;
+  state.searchState.title = null;
+  paintSearchTitle();
   state.searchState.topAt = Date.now();
   state.searchState.showAnyQual = false;
   moreSources = {};
@@ -3686,7 +3697,7 @@ async function fetchTopCat(sec, label) {
   const button = $('#top24Btn');
   const el = $('#searchResults');
   if (!button) return;
-  button.disabled = true; button.textContent = 'Загрузка...';
+  button.disabled = true; updateTopBtnLabel();
   el.innerHTML = html`<div class="empty">Сбор ТОП раздела «${label}» (по сидам)...</div>`;
   let resp = null;
   try {
@@ -3705,6 +3716,8 @@ async function fetchTopCat(sec, label) {
   state.searchState.results = items;
   state.searchState.q = '';
   state.searchState.topLabel = label;
+  state.searchState.status = [];
+  state.searchState.exclude = [];
   state.searchState.isTop = false;
   state.searchState.showAnyQual = false;
   moreSources = {};
@@ -4207,6 +4220,23 @@ function mapTorznab(it) {
     };
 }
 
+// Группируем только после фильтров и сортировки: первый вариант отвечает
+// выбранному порядку. Полный список и индексы карточек не изменяются.
+function groupDailyFilms(sorted) {
+  const seen = new Set();
+  return sorted.filter(r => {
+    const title = r.title || r.name || '';
+    if (isSeries(title) || nonVideoKind(title)) return true;
+    const c = cleanSearchTitle(title);
+    const name = tmdbNormJS(c.q);
+    if (!c.year || !name) return true;
+    const key = name + '|' + c.year;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 function paintResults(el) {
   const needProvider = el || $('#searchResults');
   const rows = state.searchState ? state.searchState.results : [];
@@ -4271,14 +4301,19 @@ function paintResults(el) {
     return (b.seed || 0) - (a.seed || 0);
   });
   const isTop = rows2.length && rows2.every(r => r.provider === 'top24' || r.provider === 'topcat');
+  const daily = isTop && rows2.every(r => r.provider === 'top24');
+  const grouped = daily ? groupDailyFilms(sorted) : sorted;
+  const extra = sorted.length - grouped.length;
+  const allVariants = !!state.searchState.allTopVariants;
+  const visible = allVariants ? sorted : grouped;
   const fhdNote = qualFilter ? ' · ' + qual.label : '';
   const topLabel = state.searchState.topLabel || '';
   const sortLabel = sort === 'peer' ? 'по личам' : sort === 'quality' ? 'по качеству' : 'по сидам';
   // В заголовке видно, сколько раздач в блоке суток: иначе «ТОП-24» читается
   // как «двадцать четыре строки», и обрыв выдачи выглядит нормой. Число пришло
   // одно, а показано другое — пишем оба, иначе отсев остаётся невидимым.
-  const shown = rows2.length + (hidden || 0) + hiddenEx;
-  const cnt = hiddenQual ? shown + ' из ' + qualTotal : '' + shown;
+  const shown = visible.length;
+  const cnt = shown !== qualTotal ? shown + ' из ' + qualTotal : '' + shown;
   const head = topLabel === POP_LABEL ? POP_LABEL + ' (' + cnt + ')' : topLabel ? 'ТОП раздела: ' + topLabel + ' (' + sortLabel + ')' : (isTop ? 'ТОП-24 за последние 24 часа (' + cnt + ')' : 'Результаты (' + cnt + ')' + fhdNote);
   // Индекс строки в полной выдаче: по нему карточка находит свой data-ix.
   // Прежде он искался через rows.indexOf внутри map — проход по всей выдаче на
@@ -4286,6 +4321,7 @@ function paintResults(el) {
   const rowIx = new Map();
   rows.forEach((r, i) => { if (!rowIx.has(r)) rowIx.set(r, i); });
   needProvider.innerHTML = html`<h2 class="section">${head}
+    ${raw(extra ? html`<button id="topVariantsBtn" title="Группировка фильмов по названию и году">${allVariants ? 'Свернуть версии' : 'Показать ещё версии: ' + extra}</button>` : '')}
     <select id="resSort" style="width:auto" title="Сортировка">
       <option value="quality" ${sort === 'quality' ? 'selected' : ''}>по качеству</option>
       <option value="seed" ${sort === 'seed' ? 'selected' : ''}>по сидам</option>
@@ -4302,15 +4338,20 @@ function paintResults(el) {
     ${raw(status.length ? html`<span class="hint" style="margin:0">${status.join(' · ')}</span>` : '')}
   </h2>
   <div class="grid results">` +
-    sorted.map(res => resultRow(res, rowIx.has(res) ? rowIx.get(res) : -1)).join('') +
+    visible.map(res => resultRow(res, rowIx.has(res) ? rowIx.get(res) : -1)).join('') +
     `</div>`;
+  const variants = $('#topVariantsBtn');
+  if (variants) variants.addEventListener('click', () => {
+    state.searchState.allTopVariants = !allVariants;
+    paintResults($('#searchResults'));
+  });
   const so = $('#resSort'); if (so) so.addEventListener('change', () => { state.searchState.sort = so.value; paintResults($('#searchResults')); });
   const mb = $('#moreBtn'); if (mb) mb.addEventListener('click', loadMore);
   const sab = $('#showAllBtn'); if (sab) sab.addEventListener('click', () => { state.searchState.showAll = true; paintResults($('#searchResults')); });
   const aqb = $('#anyQualBtn'); if (aqb) aqb.addEventListener('click', () => { state.searchState.showAnyQual = true; paintResults($('#searchResults')); });
   $$('.result', needProvider).forEach(row => bindResult(row));
   updateFavMarks();
-  enrichPosters(sorted, rows);
+  enrichPosters(visible, rows);
 }
 
 /* ---------- result card (grid) ---------- */

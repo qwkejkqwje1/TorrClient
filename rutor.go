@@ -30,6 +30,8 @@ type rutorItem struct {
 	Hash   string `json:"hash"`
 	Magnet string `json:"magnet"`
 	Date   string `json:"date"`
+	// Точное время Кинозала для суточного окна. Формат поля date в API не меняется.
+	postedAt time.Time
 	// Cat — раздел раздачи на трекере (у Кинозала — номер картинки раздела).
 	// Нужен только демону: по нему ТОП отсеивает «взрослые» разделы.
 	Cat int `json:"-"`
