@@ -259,7 +259,7 @@ async function loadRutorFlag() {
   if (prov) {
     const o = [...prov.options].find(x => x.value === 'rutor');
     if (o) o.textContent = state.rutorOff ? 'rutor (выключен)' : 'rutor';
-    if (state.rutorOff && prov.value === 'rutor') { prov.value = 'both'; state.searchState.provider = 'both'; savePref('tc_prov', 'both'); }
+    // Выключенный rutor не даёт разрешения на опрос других трекеров.
   }
   return !state.rutorOff;
 }
@@ -290,6 +290,9 @@ function savedPref(key, ok, def) {
 function savePref(key, v) { try { localStorage.setItem(key, String(v == null ? '' : v)); } catch {} }
 
 const WHATSNEW = [
+  ['2.6.5', [
+    '🎯 Выбранный источник поиска соблюдается строго: ТОП-24, «Популярное», поиск и карточка фильма не подмешивают раздачи других трекеров; все источники сразу — только в режиме «Все»',
+  ]],
   ['2.6.4', [
     '⚡ ТОП-24 открывается сразу: первая страница показывается, не дожидаясь всех источников, остальное дополняется в фоне',
     '🎙 Озвучка сериала сохраняется для всех серий и сезонов: студия выбирается в карточке (можно указать свою), VLC и mpv переключают дорожку в каждой серии, а без нужной дорожки серия встанет на паузу с объяснением',
@@ -461,6 +464,8 @@ function splashFail(msg) {
   const hs = history.state;
   if (hs && hs.v) { state.view = hs.v; state.params = hs.p || null; }
   else { state.view = startView(); state.params = null; try { history.replaceState({ v: state.view, p: null }, '', '#/' + state.view); } catch {} }
+  // Выбранный источник хранится в окне: прогреваем именно его, не общую выдачу.
+  if (state.view !== 'search') fetch(providerURL('/api/top24?preload=1')).catch(() => {});
   markNav();
   $$('#nav [data-view]').forEach(b => b.classList.toggle('is-start', b.dataset.view === (localStorage.getItem(START_KEY) || 'home')));
   // Ошибка отрисовки не должна оставить заставку висеть поверх окна.
@@ -3357,7 +3362,7 @@ async function renderSearch(root) {
         <input id="searchInput" list="searchHistList" autocomplete="off" placeholder="Название фильма или сериала — можно с годом, «-слово» исключает" title="/ — сюда, Ctrl+K — палитра, ? — все клавиши" value="${sd.q}">
         <button id="searchClear" class="sb-clear${sd.q ? '' : ' hidden'}" type="button" title="Очистить запрос (Esc)" aria-label="Очистить запрос">${raw(ico('x', 16))}</button>
         <datalist id="searchHistList">${raw(searchHistoryAll().map(h => html`<option value="${h}">`).join(''))}</datalist>
-        <button id="bestBtn" title="Опросить все источники и выбрать лучшую раздачу по запросу">${raw(ico('star', 16))}<span>Лучшая</span></button>
+        <button id="bestBtn" title="Выбрать лучшую раздачу среди выбранных источников">${raw(ico('star', 16))}<span>Лучшая</span></button>
         <button id="searchBtn" class="primary">Найти</button>
       </div>
       <div class="filterbar compact">
@@ -3381,7 +3386,7 @@ async function renderSearch(root) {
     <div class="quick collections">
       <button id="top24Btn" class="top24btn" title="Свежие раздачи всех разделов. Нажмите ещё раз, чтобы обновить">ТОП-24</button>
       <button id="topSectionBtn" class="top24btn hidden" title="Популярные раздачи раздела без ограничения в 24 часа">ТОП раздела</button>
-      <button id="popBtn" class="top24btn pop" title="Раздачи выбранной категории по числу сидов: rutor, а если он молчит — Кинозал и индексаторы">${raw(ico('film', 16))}Популярное</button>
+      <button id="popBtn" class="top24btn pop" title="Раздачи выбранного источника и категории по числу сидов">${raw(ico('film', 16))}Популярное</button>
       <button id="recBtn" title="Похожее на фильмы и сериалы из вашей библиотеки (нужен ключ TMDB)">${raw(ico('sparkles', 16))}Для вас</button>
       <span class="q-sep"></span>
       ${raw(CATS.filter(c => c.v).slice(0, 5).map(c => html`<button class="cat" data-cat="${c.v}">${c.label}</button>`).join(''))}
@@ -3404,7 +3409,7 @@ async function renderSearch(root) {
   $('#searchQual').value = qualOn();
   $('#searchBtn').addEventListener('click', () => doSearch());
   $('#recBtn').addEventListener('click', () => showRecommendations());
-  $('#bestBtn').addEventListener('click', () => { const q = $('#searchInput').value.trim(); if (q) { pushSearchHistory(q); findBest(q, 0); } else toast('Введите название'); });
+  $('#bestBtn').addEventListener('click', () => { const q = $('#searchInput').value.trim(); if (q) { pushSearchHistory(q); findBest(q, 0, sd.provider); } else toast('Введите название'); });
   $('#searchInput').addEventListener('keydown', e => {
     if (e.key === 'Enter') doSearch();
     else if (e.key === 'Escape' && e.target.value) { e.preventDefault(); e.stopPropagation(); clearSearchQuery(); }
@@ -3418,7 +3423,7 @@ async function renderSearch(root) {
   paintSearchTitle();
   // Источник и категория запоминаются: после перезапуска поиск шёл снова по
   // rutor, и выбор «Все источники» приходилось делать каждый раз.
-  $('#searchProv').addEventListener('change', () => { sd.provider = $('#searchProv').value; savePref('tc_prov', sd.provider); });
+  $('#searchProv').addEventListener('change', () => changeSearchProvider($('#searchProv').value));
   $('#searchCat').addEventListener('change', () => { sd.cat = $('#searchCat').value; savePref('tc_cat', sd.cat); sd.showAll = false; updateTopBtnLabel(); paintResults($('#searchResults')); });
   $('#searchQual').addEventListener('change', () => { setQual($('#searchQual').value); state.searchState.showAnyQual = false; paintResults($('#searchResults')); });
   const vidBox = $('#searchVid');
@@ -3658,20 +3663,50 @@ function pushSearchHistory(q) {
 }
 function dropSearchHistory(q) { saveSearchHistory(searchHistoryAll().filter(x => x !== q)); }
 
+// Отдельный выбор — ограничение на запрос, а не фильтр уже смешанной выдачи.
+function providerURL(url, provider = state.searchState.provider) {
+  if (!provider || provider === 'both') return url;
+  return url + (url.includes('?') ? '&' : '?') + 'provider=' + encodeURIComponent(provider);
+}
+function sourceStatus(source) {
+  return source ? ['Источники: ' + source.split('+').map(s => s === 'indexers' ? 'Torznab' : s === 'kinozal' ? 'Кинозал' : s).join(', ')] : [];
+}
+function changeSearchProvider(provider) {
+  const ss = state.searchState;
+  if (provider === ss.provider) return;
+  const mode = ss.mode || (ss.q ? 'query' : 'daily');
+  ss.provider = provider;
+  savePref('tc_prov', provider);
+  ss.run = ++searchRun;
+  Object.assign(ss, { results: [], status: [], pending: {}, title: null, tznabOff: null, topAt: 0, isTop: false, topLabel: '' });
+  moreSources = {};
+  paintSearchTitle();
+  const button = $('#top24Btn'); if (button) button.disabled = false;
+  const pop = $('#popBtn'); if (pop) pop.disabled = false;
+  updateTopBtnLabel();
+  if (mode === 'popular') return fetchPopular();
+  if (mode === 'section' && topSel().sec) return fetchTopCat(topSel().sec, topSel().label);
+  if (mode === 'query' && $('#searchInput').value.trim()) return doSearch();
+  return fetchTop24(false);
+}
+
 async function fetchTop24(force) {
   const button = $('#top24Btn');
   const el = $('#searchResults');
   if (!button) return;
   const ss = state.searchState;
   const run = ss.run = ++searchRun;
-  const live = () => ss.run === run && $('#searchResults') === el;
+  const popButton = $('#popBtn'); if (popButton) popButton.disabled = false;
+  const provider = ss.provider;
+  ss.mode = 'daily';
+  const live = () => ss.run === run && ss.provider === provider && $('#searchResults') === el;
   ss.pending = {};
   button.disabled = true; updateTopBtnLabel();
   if (el && !(force && ss.results.length)) el.innerHTML = skeleton('Сбор ТОП-24 за последние 24 часа…');
   let first = true;
   try {
     for (let url = '/api/top24?early=1' + (force ? '&refresh=1' : ''); url;) {
-      const rr = await fetch(url);
+      const rr = await fetch(providerURL(url, provider));
       const resp = await rr.json();
       if (!live()) return;
       if (!resp || !resp.ok) throw new Error((resp && resp.error) || 'пустой ответ');
@@ -3685,13 +3720,17 @@ async function fetchTop24(force) {
       ss.status = ['Не удалось обновить ТОП-24: ' + e.message];
       ss.topAt = 0;
       paintResults(el);
-    } else if (el) el.innerHTML = html`<div class="empty">Не удалось получить ТОП-24: ${e.message}</div>`;
+    } else {
+      ss.status = ['Не удалось получить ТОП-24: ' + e.message];
+      ss.results = []; ss.topAt = 0; ss.isTop = true; ss.q = ''; moreSources = {};
+      if (el) el.innerHTML = html`<div class="empty">${ss.status[0]}</div>`;
+    }
   } finally {
-    if (button === $('#top24Btn')) { button.disabled = false; updateTopBtnLabel(); }
+    if (live()) { button.disabled = false; updateTopBtnLabel(); }
   }
 }
 function paintTopSnapshot(resp, el, first) {
-  const items = (resp.items || []).map(r => row2res(r, 'top24')).filter(x => x !== null);
+  const items = (resp.items || []).map(r => row2res(r, 'top24', resp.source)).filter(x => x !== null);
   items.sort((a, b) => (b.seed || 0) - (a.seed || 0));
   // Число 24 в названии кнопки — это часы, а не количество строк. Показывается
   // весь блок «Топ торренты за последние 24 часа» (на живой странице — 30
@@ -3703,7 +3742,7 @@ function paintTopSnapshot(resp, el, first) {
   state.searchState.isTop = true;
   state.searchState.exclude = [];
   if (first) state.searchState.showAll = false;
-  state.searchState.status = resp.source ? ['Источники: ' + String(resp.source).split('+').map(s => s === 'kinozal' ? 'Кинозал' : s === 'indexers' ? 'индексаторы' : s).join(', ')] : [];
+  state.searchState.status = sourceStatus(resp.source);
   state.searchState.tznabOff = null;
   state.searchState.title = null;
   paintSearchTitle();
@@ -3715,12 +3754,14 @@ function paintTopSnapshot(resp, el, first) {
   // Откуда собран ТОП, если не с rutor: иначе пропажа rutor выглядела бы как
   // «ТОП стал другим».
   const src = String(resp.source || '');
-  if (!resp.pending && !/rutor/.test(src) && !resp.rutor_off) {
+  if (state.searchState.provider === 'both' && !resp.pending && !/rutor/.test(src) && !resp.rutor_off) {
     toast('rutor не ответил — ТОП собран ' + (src.includes('kinozal') && src.includes('indexers') ? 'с Кинозала и индексаторов' : src.includes('kinozal') ? 'с Кинозала' : 'через индексаторы'));
   }
   paintResults(el);
 }
 async function fetchTopCat(sec, label) {
+  const popButton = $('#popBtn'); if (popButton) popButton.disabled = false;
+  state.searchState.mode = 'section';
   const run = state.searchState.run = ++searchRun;
   const button = $('#top24Btn');
   const el = $('#searchResults');
@@ -3729,7 +3770,7 @@ async function fetchTopCat(sec, label) {
   el.innerHTML = html`<div class="empty">Сбор ТОП раздела «${label}» (по сидам)...</div>`;
   let resp = null;
   try {
-    const rr = await fetch('/api/topcat?cat=' + encodeURIComponent(sec));
+    const rr = await fetch(providerURL('/api/topcat?cat=' + encodeURIComponent(sec)));
     resp = await rr.json();
     if (!resp || !resp.ok) throw new Error((resp && resp.error) || 'пустой ответ');
   } catch (e) {
@@ -3739,21 +3780,22 @@ async function fetchTopCat(sec, label) {
     return;
   }
   if (run !== state.searchState.run) return;
-  const items = (resp.items || []).map(r => row2res(r, 'topcat')).filter(x => x !== null);
+  const items = (resp.items || []).map(r => row2res(r, 'topcat', resp.source)).filter(x => x !== null);
   items.sort((a, b) => (b.seed || 0) - (a.seed || 0));
   // Топ раздела — та же кнопка ТОП-24, и обрезка по числу строк здесь так же
   // неуместна: демон отдаёт до сотни свежих раздач раздела, и все они нужны.
   state.searchState.results = items;
   state.searchState.q = '';
   state.searchState.topLabel = label;
-  state.searchState.status = [];
+  state.searchState.status = sourceStatus(resp.source);
+  state.searchState.pending = {}; state.searchState.tznabOff = null;
   state.searchState.exclude = [];
   state.searchState.isTop = false;
   state.searchState.showAnyQual = false;
   moreSources = {};
   state.top24Hash = '';
   button.disabled = false; updateTopBtnLabel();
-  if (resp.source === 'kinozal') toast('rutor не ответил — ТОП раздела собран с Кинозала (свежее за неделю)');
+  if (state.searchState.provider === 'both' && resp.source === 'kinozal') toast('rutor не ответил — ТОП раздела собран с Кинозала (свежее за неделю)');
   paintResults(el);
 }
 /* parseSizeBytes понимает и «1.46 GB», и «37,85 ГБ». Кинозал пишет единицы
@@ -3772,17 +3814,18 @@ function parseSizeBytes(s) {
   if (!m[2] && n < 1e4) return null; // голое «1» — не размер
   return mult ? Math.round(n * mult) : null;
 }
-function row2res(r, provider) {
+function row2res(r, provider, source) {
   if (!r || !r.title) return null;
   const sizeBytes = parseSizeBytes(r.size) || 0;
   // get и источник — для раздач Кинозала: у них нет магнита, и запуск идёт
   // через скачивание .torrent. Без них «Смотреть» на такой раздаче из ТОПа
   // отвечало «не удалось определить hash».
+  const origin = r.origin || (source && !source.includes('+') ? source : '');
   const kz = /kinozal|details\.php|get\.php/i.test(r.link || '') || /get\.php/i.test(r.get || '');
   return {
     title: r.title, size_bytes: sizeBytes, size: r.size || '',
     seed: r.seed, peer: r.peer, link: r.link, get: r.get || '', hash: r.hash, magnet: r.magnet,
-    date: r.date, provider: provider || 'top24', _p: kz ? 'kinozal' : undefined
+    date: r.date, provider: provider || 'top24', _p: origin === 'indexers' ? 'torznab' : origin || (kz ? 'kinozal' : undefined)
   };
 }
 
@@ -3822,10 +3865,13 @@ async function doSearch() {
   const raw = (input ? input.value || '' : '').trim();
   const parts = splitExclusions(raw);
   const q = parts.q;
+  if (!q) return toast('Введите запрос', true);
+  const popButton = $('#popBtn'); if (popButton) popButton.disabled = false;
+  state.searchState.mode = 'query';
+  const topButton = $('#top24Btn'); if (topButton) { topButton.disabled = false; updateTopBtnLabel(); }
   state.searchState.q = raw; // в поле остаётся то, что ввёл пользователь
   state.searchState.topLabel = '';
   state.searchState.isTop = false;
-  if (!q) return toast('Введите запрос', true);
   const prov = state.searchState.provider;
   // Категория уходит на трекер отдельным полем адреса, а не словом запроса:
   // «фильм 2024» искало раздачи, в названии которых есть слово «фильм», и
@@ -3891,9 +3937,10 @@ async function doSearch() {
         schedulePaintResults();
       }));
   };
-  if (moreSources.rutor) start('rutor', sig => searchRutor(q, 0, cat, sig).then(r => { moreSources.rutor.count = r.length; return r; }), SEARCH_TIMEOUT);
-  if (prov === 'torznab' || prov === 'both') start('torznab', sig => searchTorznabStream(q, el, sig).then(n => { moreSources.torznab.count = n; return []; }), SEARCH_TIMEOUT + 8000);
-  if (moreSources.kinozal) start('kinozal', sig => searchKinozal(q, 0, sig).then(r => { moreSources.kinozal.count = r.length; return r; }), SEARCH_TIMEOUT);
+  const activeSources = moreSources;
+  if (activeSources.rutor) start('rutor', sig => searchRutor(q, 0, cat, sig).then(r => { activeSources.rutor.count = r.length; return r; }), SEARCH_TIMEOUT);
+  if (activeSources.torznab) start('torznab', sig => searchTorznabStream(q, el, sig).then(n => { activeSources.torznab.count = n; return []; }), SEARCH_TIMEOUT + 8000);
+  if (activeSources.kinozal) start('kinozal', sig => searchKinozal(q, 0, sig).then(r => { activeSources.kinozal.count = r.length; return r; }), SEARCH_TIMEOUT);
   await Promise.all(jobs);
   if (!live()) return;
   ss.pending = {};
@@ -3985,6 +4032,7 @@ function mapRutorItems(arr) {
 // страницу. Страницы у трекеров нумеруются с нуля, поэтому первая уже
 // загружена как 0.
 async function loadMore() {
+  const run = state.searchState.run;
   const targets = Object.entries(moreSources).filter(([p, s]) => s.count >= (SRC_PAGE[p] || 0));
   if (!targets.length) return;
   const btn = $('#moreBtn');
@@ -3993,8 +4041,9 @@ async function loadMore() {
     try {
       let next;
       if (p === 'popular') {
-        const resp = await apiGetJSON('/api/popular?page=' + (s.page + 1) + '&cat=' + (s.cat | 0));
-        next = mapRutorItems(resp && resp.items);
+        const resp = await apiGetJSON(providerURL('/api/popular?page=' + (s.page + 1) + '&cat=' + (s.cat | 0), s.provider));
+        if (state.searchState.run !== run) return;
+        next = popularRows(resp);
         s.page += 1;
         s.count = resp && resp.has_more ? 1 : 0;
         if (next.length) state.searchState.results = mergeResults(state.searchState.results, next);
@@ -4004,10 +4053,12 @@ async function loadMore() {
       if (p === 'kinozal') next = await searchKinozal(s.query, s.page + 1);
       else if (p === 'torznab') next = await searchTorznab(s.query, s.page + 1);
       else next = await searchRutor(s.query, s.page + 1, s.cat);
+      if (state.searchState.run !== run) return;
       s.page += 1;
       s.count = next.length;
       if (next.length) state.searchState.results = mergeResults(state.searchState.results, next);
     } catch (e) {
+      if (state.searchState.run !== run) return;
       toast(p + ': ' + e.message, true);
       s.count = 0;
     }
@@ -4063,12 +4114,14 @@ async function readTorznabStream(q, signal, onSource) {
 // полученных раздач (нужно для «Показать ещё»).
 async function searchTorznabStream(q, el, signal) {
   const ss = state.searchState;
+  const run = ss.run;
   const res = await readTorznabStream(q, signal, (items, bad) => {
+    if (ss.run !== run || signal?.aborted) return;
     if (items.length) ss.results = mergeResults(ss.results, items);
     ss.tznabOff = bad.length ? 'Индексатор не ответил: ' + bad.join('; ') : null;
     schedulePaintResults();
   });
-  ss.tznabOff = res.off;
+  if (ss.run === run && !signal?.aborted) ss.tznabOff = res.off;
   return res.total;
 }
 
@@ -4192,7 +4245,13 @@ function paintDiscover(el) {
 // «Популярное за всё время»: раздачи категории rutor по числу сидов, страница
 // за страницей. Догрузка идёт через общую кнопку «Показать ещё».
 const POP_LABEL = 'Популярное за всё время';
+function popularRows(resp) {
+  if (!resp || !resp.ok) throw new Error((resp && resp.error) || 'пустой ответ');
+  return (resp.items || []).map(r => row2res(r, 'popular', resp.source)).filter(Boolean);
+}
 async function fetchPopular() {
+  state.searchState.mode = 'popular';
+  const topButton = $('#top24Btn'); if (topButton) { topButton.disabled = false; updateTopBtnLabel(); }
   const run = state.searchState.run = ++searchRun;
   const el = $('#searchResults');
   const btn = $('#popBtn');
@@ -4201,20 +4260,21 @@ async function fetchPopular() {
   if (btn) btn.disabled = true;
   el.innerHTML = skeleton('Собираю популярное за всё время…');
   try {
-    const resp = await apiGetJSON('/api/popular?page=0&cat=' + (cat | 0));
-    if (run !== state.searchState.run) { if (btn) btn.disabled = false; return; }
-    if (!resp || !resp.ok) throw new Error((resp && resp.error) || 'пустой ответ');
-    const items = mapRutorItems(resp.items);
+    const resp = await apiGetJSON(providerURL('/api/popular?page=0&cat=' + (cat | 0)));
+    if (run !== state.searchState.run) return;
+    const items = popularRows(resp);
     const ss = state.searchState;
+    ss.pending = {}; ss.status = sourceStatus(resp.source); ss.tznabOff = null; ss.exclude = [];
     ss.results = items;
     ss.q = '';
     ss.topLabel = POP_LABEL;
     ss.isTop = false;
     ss.showAnyQual = false;
     state.top24Hash = '';
-    moreSources = { popular: { query: '', page: 0, count: resp.has_more ? 1 : 0, cat } };
+    moreSources = { popular: { provider: ss.provider, query: '', page: 0, count: resp.has_more ? 1 : 0, cat } };
   } catch (e) {
-    if (run === state.searchState.run) el.innerHTML = html`<div class="empty">Не удалось получить популярное: ${e.message}</div>`;
+    if (run !== state.searchState.run) return;
+    el.innerHTML = html`<div class="empty">Не удалось получить популярное: ${e.message}</div>`;
     if (btn) btn.disabled = false;
     return;
   }
@@ -4223,6 +4283,7 @@ async function fetchPopular() {
 }
 
 async function searchTorznab(q, page) {
+  const run = state.searchState.run;
   /* Свой Torznab отдаёт не голый список, а разбор по индексаторам: упал ли
      какой-то из них и почему. Раньше эта причина терялась, и пустая выдача
      выглядела так же, как «все индексаторы молчат». */
@@ -4233,7 +4294,7 @@ async function searchTorznab(q, page) {
     if (bad.length) {
       const names = bad.map(s => s.name + ' — ' + s.error).join('; ');
       if (!arr.length) throw new Error(names);
-      state.searchState.tznabOff = 'Индексатор не ответил: ' + names;
+      if (run === state.searchState.run) state.searchState.tznabOff = 'Индексатор не ответил: ' + names;
     }
   }
   return (arr || []).map(mapTorznab);
@@ -4280,7 +4341,8 @@ function paintResults(el) {
     return;
   }
   if (!rows.length) {
-    if (needProvider) needProvider.innerHTML = '<div class="empty">Нет результатов.' + (status.length ? '' : ' Проверьте индексаторы: Настройки → Torznab.') + '</div>'
+    const emptyHint = state.searchState.tznabOff || (state.searchState.provider === 'torznab' ? 'Проверьте индексаторы: Настройки → Torznab.' : '');
+    if (needProvider) needProvider.innerHTML = html`<div class="empty">Нет результатов. ${status.length ? '' : emptyHint}</div>`
       + (status.length ? html`<div class="hint" style="text-align:center;margin-top:8px">${status.join(' · ')}</div>` : '');
     return;
   }
@@ -5097,16 +5159,18 @@ function rankBest(rows) {
 
 const SRC_NAME = { rutor: 'rutor', kinozal: 'Кинозал', torznab: 'Torznab', popular: 'rutor' };
 
-async function findBest(q, year) {
+async function findBest(q, year, provider = 'both') {
   q = String(q || '').trim(); if (!q) return;
   $$('body > .overlay.best-ov').forEach(o => o.remove());
   const ov = document.createElement('div'); ov.className = 'overlay best-ov';
-  ov.innerHTML = html`<div class="modal" style="max-width:720px"><h3>Лучшая раздача: ${q}${year ? ' (' + year + ')' : ''}</h3><div id="bestBody">${raw(skeleton('Опрашиваю все источники…', 3))}</div></div>`;
+  ov.innerHTML = html`<div class="modal" style="max-width:720px"><h3>Лучшая раздача: ${q}${year ? ' (' + year + ')' : ''}</h3><div id="bestBody">${raw(skeleton('Ищу лучшую раздачу…', 3))}</div></div>`;
   document.body.appendChild(ov);
   ov.addEventListener('click', e => { if (e.target === ov) ov.remove(); });
   const body = ov.querySelector('#bestBody');
-  const jobs = [['kinozal', () => searchKinozal(q, 0)], ['torznab', () => searchTorznab(q, 0)]];
-  if (!state.rutorOff) jobs.unshift(['rutor', () => searchRutor(q, 0, 0)]);
+  const available = [['kinozal', () => searchKinozal(q, 0)], ['torznab', () => searchTorznab(q, 0)]];
+  if (!state.rutorOff) available.unshift(['rutor', () => searchRutor(q, 0, 0)]);
+  const jobs = available.filter(([name]) => provider === 'both' || name === provider);
+  if (!jobs.length) { body.textContent = 'rutor выключен в настройках'; return; }
   const res = await Promise.allSettled(jobs.map(([, f]) => f()));
   const failed = res.map((x, i) => x.status === 'rejected' ? SRC_NAME[jobs[i][0]] : '').filter(Boolean);
   const lists = res.map((x, i) => (x.status === 'fulfilled' ? x.value : []).map(r => ({ ...r, _p: r._p || jobs[i][0] })));
@@ -6260,10 +6324,11 @@ function openMovie(spec) {
   if (!spec || !String(spec.title || '').trim()) return;
   const clean = { title: String(spec.title).trim() };
   ['year', 'kind', 'tmdb', 'poster', 'overview', 'rating', 'season', 'query'].forEach(k => { if (spec[k]) clean[k] = spec[k]; });
+  if (state.view === 'search' && state.searchState.provider !== 'both') clean.searchProvider = state.searchState.provider;
   if (clean.year) clean.year = String(clean.year).slice(0, 4);
   setView('movie', { movie: clean });
 }
-const mvKey = m => bestNorm(m.title) + '|' + (m.year || '') + '|' + (m.query || '');
+const mvKey = m => bestNorm(m.title) + '|' + (m.year || '') + '|' + (m.query || '') + '|' + (m.searchProvider || 'both');
 
 /* Сезоны, которые покрывает раздача: одиночный, диапазон («1-5 сезон», S01-S05)
    или «все сезоны». null — сезон по названию не определить. */
@@ -6383,6 +6448,7 @@ function searchMovieReleases(run) {
     schedulePaintMovie();
   };
   const start = (p, make, ms) => {
+    if (mv.spec.searchProvider && mv.spec.searchProvider !== p) return;
     mv.pending[p] = names[p];
     const ac = new AbortController();
     withTimeout(make(ac.signal), ms, names[p] + ' не ответил за ' + Math.round(ms / 1000) + ' с', () => ac.abort())
@@ -6395,6 +6461,7 @@ function searchMovieReleases(run) {
         schedulePaintMovie();
       });
   };
+  if (state.rutorOff && mv.spec.searchProvider === 'rutor') { mv.errs.push('rutor выключен в настройках'); schedulePaintMovie(); return; }
   if (!state.rutorOff) start('rutor', sig => searchRutor(q, 0, 0, sig), SEARCH_TIMEOUT);
   start('kinozal', sig => searchKinozal(q, 0, sig), SEARCH_TIMEOUT);
   start('torznab', async sig => {

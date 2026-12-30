@@ -639,6 +639,7 @@ func (c *Comp) apiKinozalMirrors(w http.ResponseWriter, r *http.Request) {
 		}
 		kinozalLastGood.Store("")
 		kinozalSearch.clear()
+		invalidateTop("kinozal")
 		jj(w, state())
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "метод не поддерживается")

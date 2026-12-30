@@ -938,7 +938,8 @@ func (c *Comp) apiTorznabSources(w http.ResponseWriter, r *http.Request) {
 				writeJSONError(w, http.StatusInternalServerError, err.Error())
 				return
 			}
-			torznabSearch.reset()
+			torznabSearch.clear()
+			invalidateTop("torznab")
 			jj(w, map[string]any{"sources": maskTorznabSources(curCfg().TorznabSources)})
 			return
 		}
@@ -951,7 +952,8 @@ func (c *Comp) apiTorznabSources(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, uerr.Error())
 			return
 		}
-		torznabSearch.reset()
+		torznabSearch.clear()
+		invalidateTop("torznab")
 		jj(w, map[string]any{"sources": maskTorznabSources(curCfg().TorznabSources)})
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "метод не поддерживается")

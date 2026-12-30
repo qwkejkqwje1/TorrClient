@@ -30,6 +30,7 @@ type rutorItem struct {
 	Get    string `json:"get,omitempty"`
 	Hash   string `json:"hash"`
 	Magnet string `json:"magnet"`
+	Origin string `json:"origin,omitempty"`
 	Date   string `json:"date"`
 	// Точное время Кинозала для суточного окна. Формат поля date в API не меняется.
 	postedAt time.Time
@@ -38,17 +39,41 @@ type rutorItem struct {
 	Cat int `json:"-"`
 }
 
+type topCacheEntry struct {
+	items        []rutorItem
+	source       string
+	off          bool
+	t, fetchedAt time.Time
+}
+
+// Не смешиваем ни результаты, ни ещё не завершённые запросы разных режимов.
 var (
 	topMu       sync.Mutex
-	topFetching *topFlight
-	topItem     struct {
-		items     []rutorItem
-		source    string
-		off       bool
-		t         time.Time
-		fetchedAt time.Time
-	}
+	topFetching = map[string]*topFlight{}
+	topItem     topCacheEntry
+	topCaches   = map[string]*topCacheEntry{"both": &topItem, "torznab": {}, "kinozal": {}, "rutor": {}}
 )
+
+func invalidateTop(provider string) {
+	topMu.Lock()
+	defer topMu.Unlock()
+	for _, p := range []string{provider, "both"} {
+		*topCaches[p] = topCacheEntry{}
+		delete(topFetching, p)
+	}
+}
+
+func searchProvider(w http.ResponseWriter, r *http.Request) (string, bool) {
+	p := r.URL.Query().Get("provider")
+	if p == "" {
+		p = "both"
+	}
+	if _, ok := topCaches[p]; !ok {
+		writeJSONError(w, http.StatusBadRequest, "Неизвестный источник поиска")
+		return "", false
+	}
+	return p, true
+}
 
 // Адрес трекера и вид адреса выдачи.
 //
@@ -343,9 +368,7 @@ func (c *Comp) apiRutorSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		rutorSearch.clear()
 		clearRutorGood("")
-		topMu.Lock()
-		topItem.items = nil
-		topMu.Unlock()
+		invalidateTop("rutor")
 		jj(w, map[string]any{"enabled": rutorEnabled()})
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "метод не поддерживается")
@@ -415,14 +438,14 @@ func (c *Comp) rutorSearch(q string, page, cat int) ([]rutorItem, error) {
 	return items, nil
 }
 
-func topCacheFresh() bool {
+func topCacheFresh(topItem *topCacheEntry, provider string) bool {
 	if topItem.items == nil || topItem.off != !rutorEnabled() {
 		return false
 	}
 	ttl := 5 * time.Minute
 	// Если rutor включён, но прошлый ответ собрался без него (например,
 	// без VPN), держим кэш короче — включённый VPN обновит ТОП сразу.
-	if rutorEnabled() && !strings.Contains(topItem.source, "rutor") {
+	if provider == "both" && rutorEnabled() && !strings.Contains(topItem.source, "rutor") {
 		ttl = 30 * time.Second
 	}
 	return time.Since(topItem.t) < ttl
@@ -438,30 +461,33 @@ type topFlight struct {
 	off                 bool
 }
 
-func (c *Comp) startTop(force bool) *topFlight {
+func (c *Comp) startTop(force bool) *topFlight { return c.startProviderTop(force, "both") }
+
+func (c *Comp) startProviderTop(force bool, provider string) *topFlight {
 	topMu.Lock()
 	defer topMu.Unlock()
+	topItem := topCaches[provider]
 	off := !rutorEnabled()
-	if topFetching != nil && topFetching.off == off {
-		return topFetching
+	if current := topFetching[provider]; current != nil && current.off == off {
+		return current
 	}
 	f := &topFlight{first: make(chan struct{}), done: make(chan struct{}), off: off}
-	if !force && topCacheFresh() {
+	if !force && topCacheFresh(topItem, provider) {
 		f.items, f.source = topItem.items, topItem.source
 		close(f.done)
 		return f
 	}
-	topFetching = f
+	topFetching[provider] = f
 	started := time.Now()
 	go func() {
-		f.items, f.source, f.err = c.collectTop24(func(rows []rutorItem, src string) {
+		f.items, f.source, f.err = c.collectTop24(provider, func(rows []rutorItem, src string) {
 			f.early, f.earlySource = rows, src
 			close(f.first)
 		})
 		topMu.Lock()
 		defer topMu.Unlock()
-		if topFetching == f {
-			topFetching = nil
+		if topFetching[provider] == f {
+			delete(topFetching, provider)
 			if f.err == nil && len(f.items) > 0 && off == !rutorEnabled() {
 				topItem.items, topItem.source, topItem.off = f.items, f.source, off
 				topItem.t, topItem.fetchedAt = time.Now(), started
@@ -472,9 +498,7 @@ func (c *Comp) startTop(force bool) *topFlight {
 	return f
 }
 
-// preloadTop24 прогревает кэш ТОП-24 сразу при старте программы в фоне:
-// когда пользователь открывает интерфейс и нажимает кнопку, список уже готов
-// в памяти и открывается мгновенно, без ожидания сети.
+// Прогрев без параметра провайдера сохраняет прежний режим всех источников.
 func (c *Comp) preloadTop24() {
 	<-c.startTop(false).done
 }
@@ -482,7 +506,15 @@ func (c *Comp) preloadTop24() {
 func (c *Comp) apiTop24(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	force := r.URL.Query().Get("refresh") == "1"
-	f := c.startTop(force)
+	provider, ok := searchProvider(w, r)
+	if !ok {
+		return
+	}
+	f := c.startProviderTop(force, provider)
+	if r.URL.Query().Get("preload") == "1" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	var first <-chan struct{}
 	if r.URL.Query().Get("early") == "1" {
 		first = f.first
@@ -514,13 +546,35 @@ func (c *Comp) apiTopcat(w http.ResponseWriter, r *http.Request) {
 	if sec == "" || strings.ContainsAny(sec, "/\\?&#") {
 		sec = "kino"
 	}
+	provider, ok := searchProvider(w, r)
+	if !ok {
+		return
+	}
 	source := "rutor"
-	items, err := c.fetchRutorFrom("/"+sec, func(doc string) []rutorItem {
-		return parseRutorRows(doc, 0)
-	})
-	// rutor выключен или не ответил — свежие раздачи того же раздела за неделю
-	// с Кинозала: ряды Главной и ТОП раздела не пустеют вместе с rutor.
-	if err != nil || len(items) == 0 {
+	var items []rutorItem
+	var err error
+	switch provider {
+	case "torznab":
+		cat, exists := map[string]int{"kino": 1, "seriali": 4, "multiki": 7, "anime": 10, "audio": 2, "soft": 9, "nauka": 12, "nauchno_popularnoe": 12, "tv": 6}[sec]
+		if !exists {
+			writeJSONError(w, http.StatusBadRequest, "Раздел недоступен в Torznab")
+			return
+		}
+		source = "indexers"
+		items, err = c.torznabPopular("", 0, cat)
+	case "kinozal":
+		kc := kinozalCatForSection(sec)
+		if kc == 0 {
+			writeJSONError(w, http.StatusBadRequest, "Раздел недоступен на Кинозале")
+			return
+		}
+		source = "kinozal"
+		items, err = topcatKinozalSource(c, kc)
+	default:
+		items, err = c.fetchRutorFrom("/"+sec, func(doc string) []rutorItem { return parseRutorRows(doc, 0) })
+	}
+	// Резервный трекер используем только в режиме «Все источники».
+	if provider == "both" && (err != nil || len(items) == 0) {
 		if kc := kinozalCatForSection(sec); kc > 0 {
 			if kz, kerr := topcatKinozalSource(c, kc); kerr == nil && len(kz) > 0 {
 				items, err, source = kz, nil, "kinozal"
@@ -533,6 +587,7 @@ func (c *Comp) apiTopcat(w http.ResponseWriter, r *http.Request) {
 		jj(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
+	items = append([]rutorItem(nil), items...)
 	if r.URL.Query().Get("sort") == "peer" {
 		sort.SliceStable(items, func(i, j int) bool { return items[i].Peer > items[j].Peer })
 	} else {
@@ -569,7 +624,7 @@ func (c *Comp) fetchRutorTopCtx(ctx context.Context) ([]rutorItem, error) {
 			// попали в выдачу.
 			doc = firstRows(doc, rutorTop24Block)
 		}
-		return parseRutorRows(doc, 0)
+		return parseRutorRowsCtx(ctx, doc, 0)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", errRutorNetwork, err)
@@ -671,6 +726,9 @@ func (c *Comp) fetchRutorFromCtx(ctx context.Context, path string, docParse func
 			continue
 		}
 		items := docParse(doc)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if len(items) == 0 {
 			if base == lastGood {
 				clearRutorGood(base)
@@ -729,8 +787,15 @@ func (c *Comp) fetchHTMLCtx(ctx context.Context, pageURL string) (string, error)
 // попадает и в блок суток, и в категорийный топ на /top/1 (в живой фикстуре
 // таких 9 из 285).
 func parseRutorRows(doc string, limit int) []rutorItem {
+	return parseRutorRowsCtx(context.Background(), doc, limit)
+}
+
+func parseRutorRowsCtx(ctx context.Context, doc string, limit int) []rutorItem {
 	var out []rutorItem
 	for _, row := range rutorRowRe.FindAllString(doc, -1) {
+		if ctx.Err() != nil {
+			return nil
+		}
 		it := parseRutorRow(row)
 		// Строку без названия или без магнита добавить нельзя: магнит лежит
 		// прямо в выдаче, и его отсутствие означает, что строка разобрана не

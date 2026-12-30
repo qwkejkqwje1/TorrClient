@@ -92,16 +92,29 @@ type topPage struct {
 	daily  bool
 }
 
-func (c *Comp) fetchTop24All() ([]rutorItem, string, error) { return c.collectTop24(nil) }
+func (c *Comp) fetchTop24All() ([]rutorItem, string, error) { return c.collectTop24("both", nil) }
 
-func (c *Comp) collectTop24(first func([]rutorItem, string)) ([]rutorItem, string, error) {
+func (c *Comp) collectTop24(provider string, first func([]rutorItem, string)) ([]rutorItem, string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), top24Wait)
+	// После окончания сбора не оставляем фоновые разборы страниц rutor:
+	// они ещё могли обновлять состояние зеркал уже после смены источника.
+	var parsing sync.WaitGroup
+	defer parsing.Wait()
 	defer cancel()
 	pages := make(chan topPage)
 	pending := 0
 	start := func(source string, daily bool, fetch func() ([]rutorItem, error)) {
+		if provider != "both" && source != provider && !(provider == "torznab" && source == "indexers") {
+			return
+		}
 		pending++
+		if source == "rutor" {
+			parsing.Add(1)
+		}
 		go func() {
+			if source == "rutor" {
+				defer parsing.Done()
+			}
 			rows, err := fetch()
 			select {
 			case pages <- topPage{source, rows, err, daily}:
@@ -160,7 +173,7 @@ collect:
 			if p.daily && (p.err == nil || strings.Contains(p.err.Error(), "пустая страница")) {
 				for _, cat := range top24Cats {
 					start("rutor", false, func() ([]rutorItem, error) {
-						return c.fetchRutorFromCtx(ctx, "/browse/0/"+itoa(cat)+"/0/0", func(doc string) []rutorItem { return parseRutorRows(doc, 0) })
+						return c.fetchRutorFromCtx(ctx, "/browse/0/"+itoa(cat)+"/0/0", func(doc string) []rutorItem { return parseRutorRowsCtx(ctx, doc, 0) })
 					})
 				}
 			}
@@ -175,7 +188,10 @@ collect:
 			if len(p.items) == 0 {
 				continue
 			}
-			bySource[p.source] = append(bySource[p.source], p.items...)
+			for _, it := range p.items {
+				it.Origin = p.source
+				bySource[p.source] = append(bySource[p.source], it)
+			}
 			if grace == nil {
 				grace = time.After(top24Grace)
 				if first != nil && pending > 0 {
@@ -185,6 +201,15 @@ collect:
 		}
 	}
 	if len(bySource) == 0 {
+		// Явный выбор ограничивает и резервные запросы, и сообщения об ошибках.
+		switch provider {
+		case "torznab":
+			return nil, "", errors.New("Torznab: " + errText(reasons["indexers"], "нет свежих раздач в ленте за 24 часа. Попробуйте поиск по названию."))
+		case "rutor":
+			return nil, "", errors.New(errText(reasons["rutor"], "rutor: нет свежих раздач за 24 часа"))
+		case "kinozal":
+			return nil, "", errors.New(errText(reasons["kinozal"], "Кинозал: нет свежих раздач за 24 часа"))
+		}
 		// Последний резерв: индексатор, который не отдаёт ленту последних
 		// без запроса (часть Jackett/Prowlarr), при недоступных rutor и
 		// Кинозале иначе оставил бы ТОП пустым. Ищем тренды TMDB по

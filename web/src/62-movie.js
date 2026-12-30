@@ -24,10 +24,11 @@ function openMovie(spec) {
   if (!spec || !String(spec.title || '').trim()) return;
   const clean = { title: String(spec.title).trim() };
   ['year', 'kind', 'tmdb', 'poster', 'overview', 'rating', 'season', 'query'].forEach(k => { if (spec[k]) clean[k] = spec[k]; });
+  if (state.view === 'search' && state.searchState.provider !== 'both') clean.searchProvider = state.searchState.provider;
   if (clean.year) clean.year = String(clean.year).slice(0, 4);
   setView('movie', { movie: clean });
 }
-const mvKey = m => bestNorm(m.title) + '|' + (m.year || '') + '|' + (m.query || '');
+const mvKey = m => bestNorm(m.title) + '|' + (m.year || '') + '|' + (m.query || '') + '|' + (m.searchProvider || 'both');
 
 /* Сезоны, которые покрывает раздача: одиночный, диапазон («1-5 сезон», S01-S05)
    или «все сезоны». null — сезон по названию не определить. */
@@ -147,6 +148,7 @@ function searchMovieReleases(run) {
     schedulePaintMovie();
   };
   const start = (p, make, ms) => {
+    if (mv.spec.searchProvider && mv.spec.searchProvider !== p) return;
     mv.pending[p] = names[p];
     const ac = new AbortController();
     withTimeout(make(ac.signal), ms, names[p] + ' не ответил за ' + Math.round(ms / 1000) + ' с', () => ac.abort())
@@ -159,6 +161,7 @@ function searchMovieReleases(run) {
         schedulePaintMovie();
       });
   };
+  if (state.rutorOff && mv.spec.searchProvider === 'rutor') { mv.errs.push('rutor выключен в настройках'); schedulePaintMovie(); return; }
   if (!state.rutorOff) start('rutor', sig => searchRutor(q, 0, 0, sig), SEARCH_TIMEOUT);
   start('kinozal', sig => searchKinozal(q, 0, sig), SEARCH_TIMEOUT);
   start('torznab', async sig => {

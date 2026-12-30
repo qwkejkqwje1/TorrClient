@@ -259,7 +259,7 @@ async function loadRutorFlag() {
   if (prov) {
     const o = [...prov.options].find(x => x.value === 'rutor');
     if (o) o.textContent = state.rutorOff ? 'rutor (выключен)' : 'rutor';
-    if (state.rutorOff && prov.value === 'rutor') { prov.value = 'both'; state.searchState.provider = 'both'; savePref('tc_prov', 'both'); }
+    // Выключенный rutor не даёт разрешения на опрос других трекеров.
   }
   return !state.rutorOff;
 }
@@ -290,6 +290,9 @@ function savedPref(key, ok, def) {
 function savePref(key, v) { try { localStorage.setItem(key, String(v == null ? '' : v)); } catch {} }
 
 const WHATSNEW = [
+  ['2.6.5', [
+    '🎯 Выбранный источник поиска соблюдается строго: ТОП-24, «Популярное», поиск и карточка фильма не подмешивают раздачи других трекеров; все источники сразу — только в режиме «Все»',
+  ]],
   ['2.6.4', [
     '⚡ ТОП-24 открывается сразу: первая страница показывается, не дожидаясь всех источников, остальное дополняется в фоне',
     '🎙 Озвучка сериала сохраняется для всех серий и сезонов: студия выбирается в карточке (можно указать свою), VLC и mpv переключают дорожку в каждой серии, а без нужной дорожки серия встанет на паузу с объяснением',
@@ -461,6 +464,8 @@ function splashFail(msg) {
   const hs = history.state;
   if (hs && hs.v) { state.view = hs.v; state.params = hs.p || null; }
   else { state.view = startView(); state.params = null; try { history.replaceState({ v: state.view, p: null }, '', '#/' + state.view); } catch {} }
+  // Выбранный источник хранится в окне: прогреваем именно его, не общую выдачу.
+  if (state.view !== 'search') fetch(providerURL('/api/top24?preload=1')).catch(() => {});
   markNav();
   $$('#nav [data-view]').forEach(b => b.classList.toggle('is-start', b.dataset.view === (localStorage.getItem(START_KEY) || 'home')));
   // Ошибка отрисовки не должна оставить заставку висеть поверх окна.

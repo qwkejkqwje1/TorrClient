@@ -398,7 +398,8 @@ func (c *Comp) apiTorznabDiscoverAdd(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, uerr.Error())
 		return
 	}
-	torznabSearch.reset()
+	torznabSearch.clear()
+	invalidateTop("torznab")
 	jj(w, map[string]any{"ok": true, "added": len(add), "sources": maskTorznabSources(curCfg().TorznabSources)})
 }
 

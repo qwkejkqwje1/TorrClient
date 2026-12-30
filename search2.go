@@ -211,14 +211,31 @@ func (c *Comp) apiPopular(w http.ResponseWriter, r *http.Request) {
 		err    error
 		source = "rutor"
 	)
-	if rutorEnabled() {
-		items, err = c.rutorPopular(q.Get("query"), page, cat)
-	} else {
-		err = errRutorOff
+	provider, ok := searchProvider(w, r)
+	if !ok {
+		return
+	}
+	switch provider {
+	case "torznab":
+		source = "indexers"
+		items, err = c.torznabPopular(q.Get("query"), page, cat)
+	case "kinozal":
+		source = "kinozal"
+		if strings.TrimSpace(q.Get("query")) != "" {
+			writeJSONError(w, http.StatusBadRequest, "Для поиска по названию используйте обычный поиск Кинозала")
+			return
+		}
+		items, err = popularKinozalSource(c, kinozalCatForRutor(cat), page)
+	default:
+		if rutorEnabled() {
+			items, err = c.rutorPopular(q.Get("query"), page, cat)
+		} else {
+			err = errRutorOff
+		}
 	}
 	// rutor выключен или не ответил — то же «Популярное» собирается через
 	// индексаторы: они сортируются по сидам здесь же.
-	if err != nil && len(curCfg().TorznabSources) > 0 {
+	if provider == "both" && err != nil && len(curCfg().TorznabSources) > 0 {
 		var ierr error
 		items, ierr = c.torznabPopular(q.Get("query"), page, cat)
 		if ierr == nil {
@@ -230,7 +247,7 @@ func (c *Comp) apiPopular(w http.ResponseWriter, r *http.Request) {
 	// Ни rutor, ни индексаторов — «Популярное» за всё время с Кинозала:
 	// раздел по сидам без срока. Поиск по запросу здесь не нужен — его делает
 	// обычный поиск.
-	if err != nil && strings.TrimSpace(q.Get("query")) == "" {
+	if provider == "both" && err != nil && strings.TrimSpace(q.Get("query")) == "" {
 		if kz, kerr := popularKinozalSource(c, kinozalCatForRutor(cat), page); kerr == nil && len(kz) > 0 {
 			items, err, source = kz, nil, "kinozal"
 		}
@@ -283,7 +300,7 @@ func (c *Comp) torznabPopular(q string, page, rutorCat int) ([]rutorItem, error)
 	if err != nil {
 		return nil, err
 	}
-	items := res.Items
+	items := append([]rutorItem(nil), res.Items...)
 	sort.SliceStable(items, func(i, j int) bool { return items[i].Seed > items[j].Seed })
 	if len(items) > rutorPageSize {
 		items = items[:rutorPageSize]
